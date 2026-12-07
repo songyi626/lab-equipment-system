@@ -61,10 +61,6 @@
             </div>
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">指導教授</label>
-            <input type="text" name="professor" placeholder="如：陳志明" class="w-full border rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500">
-          </div>
-          <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1">Email (帳號)</label>
             <input type="email" name="email" required placeholder="student@lab.edu.tw" class="w-full border rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500">
           </div>
@@ -124,7 +120,7 @@
           <label class="block text-xs font-semibold text-slate-600 mb-1">選擇成員</label>
           <select name="user_id" class="w-full border rounded-lg px-3 py-2 text-sm bg-white">
             {% for u in users %}
-            <option value="{{ u.id }}">{{ u.name }}{% if u.professor %}（{{ u.professor }}）{% endif %} ({{ u.email }})</option>
+            <option value="{{ u.id }}">{{ u.name }} ({{ u.email }})</option>
             {% endfor %}
           </select>
         </div>
@@ -159,7 +155,6 @@
           <div>
             <span class="font-bold text-slate-800 text-sm">{{ u.name }}</span>
             <span class="text-slate-500 ml-1">({{ u.email }})</span>
-            {% if u.professor %}<span class="ml-1 text-slate-500">· {{ u.professor }} 老師</span>{% endif %}
             {% if u.role == 'ADMIN' %}
               <span class="ml-2 bg-purple-100 text-purple-700 px-2 py-0.5 rounded font-semibold">最高管理員</span>
             {% endif %}
