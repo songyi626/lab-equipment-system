@@ -25,6 +25,11 @@
       {{ msg }}
     </div>
     {% endif %}
+    {% if error %}
+    <div class="bg-red-50 text-red-700 p-3 rounded-lg text-sm border border-red-200">
+      {{ error }}
+    </div>
+    {% endif %}
 
     {% if is_admin %}
     <!-- 1. 新增設備與新增成員區塊 (僅最高管理員可見) -->
@@ -119,31 +124,44 @@
     <!-- 3. 開通成員機台操作權限 -->
     <div class="bg-white p-6 rounded-xl border shadow-sm">
       <h2 class="text-lg font-bold text-slate-800 mb-4">開通／指派機台權限</h2>
-      <form action="/admin/grant-permission" method="post" class="grid md:grid-cols-3 gap-4 items-end">
-        <div>
+      <form action="/admin/grant-permission" method="post" class="space-y-4" onsubmit="return checkGrant()">
+        <div class="md:w-1/2">
           <label class="block text-xs font-semibold text-slate-600 mb-1">選擇成員</label>
-          <select name="user_id" class="w-full border rounded-lg px-3 py-2 text-sm bg-white">
+          <select name="user_id" id="grantUser" onchange="refreshGrant()" class="w-full border rounded-lg px-3 py-2 text-sm bg-white">
             {% for u in users %}
-            <option value="{{ u.id }}">{{ u.name }}{% if u.professor %}（{{ u.professor }}）{% endif %} ({{ u.email }})</option>
+            <option value="{{ u.id }}" {% if u.id == selected_user_id %}selected{% endif %}>{{ u.name }}{% if u.professor %}（{{ u.professor }}）{% endif %} ({{ u.email }})</option>
             {% endfor %}
           </select>
         </div>
+
         <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">授權設備</label>
-          <select name="equipment_id" class="w-full border rounded-lg px-3 py-2 text-sm bg-white">
+          <div class="flex items-center justify-between mb-1">
+            <label class="block text-xs font-semibold text-slate-600">授權設備（可複選）</label>
+            <span class="text-xs space-x-3">
+              <button type="button" onclick="toggleAll(true)" class="text-blue-600 hover:underline">全選</button>
+              <button type="button" onclick="toggleAll(false)" class="text-slate-500 hover:underline">全部取消</button>
+            </span>
+          </div>
+          <div class="grid sm:grid-cols-2 md:grid-cols-3 gap-2">
             {% for eq in equipments %}
-            <option value="{{ eq.id }}">{{ eq.name }}</option>
+            <label class="flex items-center gap-2 border rounded-lg px-3 py-2 text-sm bg-white hover:bg-slate-50 cursor-pointer">
+              <input type="checkbox" name="equipment_ids" value="{{ eq.id }}" class="grant-eq rounded">
+              <span class="flex-1">{{ eq.name }}</span>
+              <span class="grant-tag hidden text-[10px] px-1.5 py-0.5 rounded font-semibold" data-eq="{{ eq.id }}"></span>
+            </label>
             {% endfor %}
-          </select>
+          </div>
+          <p id="grantError" class="hidden text-xs text-rose-600 mt-1">請至少勾選一台設備</p>
         </div>
-        <div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3">
           {% if is_admin %}
-          <div class="mb-2 flex items-center space-x-1.5">
+          <div class="flex items-center space-x-1.5">
             <input type="checkbox" name="as_superuser" value="true" id="superCheck" class="rounded">
             <label for="superCheck" class="text-xs text-amber-700 font-semibold">同時設為機台負責人 (Superuser)</label>
           </div>
-          {% endif %}
-          <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-lg text-sm font-medium">
+          {% else %}<span></span>{% endif %}
+          <button type="submit" class="px-6 bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-lg text-sm font-medium">
             開通資格
           </button>
         </div>
@@ -192,5 +210,31 @@
       </div>
     </div>
   </main>
+  <script>
+    const GRANTED = {{ granted_map | tojson }};
+    const SUPER = {{ super_map | tojson }};
+
+    // 依目前選的成員，標示已開通／負責的設備
+    function refreshGrant() {
+      const uid = document.getElementById('grantUser').value;
+      const granted = new Set(GRANTED[uid] || []), sup = new Set(SUPER[uid] || []);
+      document.querySelectorAll('.grant-tag').forEach(tag => {
+        const id = Number(tag.dataset.eq);
+        tag.className = 'grant-tag text-[10px] px-1.5 py-0.5 rounded font-semibold';
+        if (sup.has(id)) { tag.textContent = '負責人'; tag.classList.add('bg-amber-100', 'text-amber-800'); }
+        else if (granted.has(id)) { tag.textContent = '已開通'; tag.classList.add('bg-emerald-100', 'text-emerald-700'); }
+        else { tag.textContent = ''; tag.classList.add('hidden'); }
+      });
+    }
+    function toggleAll(on) {
+      document.querySelectorAll('.grant-eq').forEach(cb => cb.checked = on);
+    }
+    function checkGrant() {
+      const ok = [...document.querySelectorAll('.grant-eq')].some(cb => cb.checked);
+      document.getElementById('grantError').classList.toggle('hidden', ok);
+      return ok;
+    }
+    if (document.getElementById('grantUser')) refreshGrant();
+  </script>
 </body>
 </html>

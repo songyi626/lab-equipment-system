@@ -378,16 +378,22 @@ class SheetsDB:
                 self._update_row("bookings", row, {"status": "CANCELLED"})
             self.invalidate()
 
-    def grant(self, user_id: int, equipment_id: int, as_superuser: bool):
+    def grant(self, user_id: int, equipment_ids, as_superuser: bool) -> int:
+        """一次開通多台設備，回傳實際新增的權限筆數（已存在的會略過）。"""
+        if isinstance(equipment_ids, int):
+            equipment_ids = [equipment_ids]
+        added = 0
         with self.lock:
             t = self._fresh()
             tables = ["user_equipment_permissions"] + (["user_equipment_superusers"] if as_superuser else [])
             for table in tables:
-                exists = any(_int(r["user_id"]) == user_id and _int(r["equipment_id"]) == equipment_id
-                             for r in t[table])
-                if not exists:
-                    self._append(table, {"user_id": user_id, "equipment_id": equipment_id})
+                have = {_int(r["equipment_id"]) for r in t[table] if _int(r["user_id"]) == user_id}
+                for eid in dict.fromkeys(equipment_ids):
+                    if eid not in have:
+                        self._append(table, {"user_id": user_id, "equipment_id": eid})
+                        have.add(eid); added += 1
             self.invalidate()
+        return added
 
     def revoke(self, user_id: int, equipment_id: int, superuser_only: bool):
         """superuser_only=True 只解除負責人身分；False 則操作權與負責人身分一起解除。"""
