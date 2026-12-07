@@ -121,6 +121,69 @@
     </div>
     {% endif %}
 
+    <!-- 設備預約規則（最高管理員：全部設備；負責人：自己負責的設備） -->
+    <div class="bg-white p-6 rounded-xl border shadow-sm">
+      <h2 class="text-lg font-bold text-slate-800 mb-1">設備預約規則</h2>
+      <p class="text-xs text-slate-500 mb-4">規則會顯示在週曆上方的「預約規則公告」，預約時自動檢查。欄位留空代表不限制。最高管理員與該設備負責人不受規則限制。</p>
+      <div class="space-y-3">
+        {% for eq in equipments %}
+        <details class="border rounded-lg" {% if eq.id == rules_eq %}open{% endif %}>
+          <summary class="cursor-pointer select-none px-4 py-3 flex items-center justify-between gap-2">
+            <span class="font-semibold text-slate-800">{{ eq.name }}</span>
+            <span class="text-xs text-slate-500">
+              {% if eq.peak_start %}尖峰 {{ eq.peak_start }}–{{ eq.peak_end }}{% endif %}
+              {% if eq.peak_weekly_hours %}・每週 {{ eq.peak_weekly_hours }} 小時{% endif %}
+              {% if eq.max_weeks_ahead %}・可提前 {{ eq.max_weeks_ahead }} 週{% endif %}
+              {% if eq.same_day_free %}・當天空檔不限{% endif %}
+              {% if not (eq.peak_start or eq.max_weeks_ahead or eq.rules) %}尚未設定{% endif %}
+            </span>
+          </summary>
+          <form action="/admin/equipment-rules" method="post" class="px-4 pb-4 space-y-3 border-t pt-3" id="rulesForm{{ eq.id }}">
+            <input type="hidden" name="equipment_id" value="{{ eq.id }}">
+            <div class="grid md:grid-cols-4 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">尖峰開始</label>
+                <input type="time" step="1800" name="peak_start" value="{{ eq.peak_start }}" class="w-full border rounded-lg px-3 py-2 text-sm">
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">尖峰結束</label>
+                <input type="time" step="1800" name="peak_end" value="{{ eq.peak_end }}" class="w-full border rounded-lg px-3 py-2 text-sm">
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">每人每週尖峰上限（小時）</label>
+                <input type="number" min="0" step="0.5" name="peak_weekly_hours" value="{{ eq.peak_weekly_hours }}" placeholder="不限" class="w-full border rounded-lg px-3 py-2 text-sm">
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">可提前預約</label>
+                <select name="max_weeks_ahead" class="w-full border rounded-lg px-3 py-2 text-sm bg-white">
+                  <option value="" {% if not eq.max_weeks_ahead %}selected{% endif %}>不限</option>
+                  <option value="0" {% if eq.max_weeks_ahead == '0' %}selected{% endif %}>只能預約本週</option>
+                  <option value="1" {% if eq.max_weeks_ahead == '1' %}selected{% endif %}>本週＋下週（到下週日）</option>
+                  <option value="2" {% if eq.max_weeks_ahead == '2' %}selected{% endif %}>本週＋之後兩週</option>
+                  <option value="3" {% if eq.max_weeks_ahead == '3' %}selected{% endif %}>本週＋之後三週</option>
+                </select>
+              </div>
+            </div>
+            <label class="flex items-center gap-2 text-sm text-slate-700">
+              <input type="checkbox" name="same_day_free" value="true" class="rounded" {% if eq.same_day_free %}checked{% endif %}>
+              當天預約當天還空著的尖峰時段，不受每週上限、也不扣時數
+            </label>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">規則公告（會顯示在週曆上方）</label>
+              <textarea name="rules" rows="6" class="w-full border rounded-lg px-3 py-2 text-sm" placeholder="例如：使用前請先登記…">{{ eq.rules }}</textarea>
+            </div>
+            <div class="flex justify-between items-center">
+              <button type="button" onclick="applyMainOpticsTemplate({{ eq.id }})" class="text-xs text-indigo-600 hover:underline">套用主光路範本</button>
+              <button type="submit" class="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-sm font-medium">儲存規則</button>
+            </div>
+          </form>
+        </details>
+        {% else %}
+        <p class="text-sm text-slate-400">目前沒有可管理的設備</p>
+        {% endfor %}
+      </div>
+    </div>
+
     <!-- 3. 開通成員機台操作權限 -->
     <div class="bg-white p-6 rounded-xl border shadow-sm">
       <h2 class="text-lg font-bold text-slate-800 mb-4">開通／指派機台權限</h2>
@@ -225,6 +288,23 @@
         else if (granted.has(id)) { tag.textContent = '已開通'; tag.classList.add('bg-emerald-100', 'text-emerald-700'); }
         else { tag.textContent = ''; tag.classList.add('hidden'); }
       });
+    }
+    // 主光路範本：填好欄位與公告文字（還需按「儲存規則」）
+    function applyMainOpticsTemplate(id) {
+      const f = document.getElementById('rulesForm' + id);
+      f.peak_start.value = '08:00';
+      f.peak_end.value = '17:00';
+      f.peak_weekly_hours.value = '8';
+      f.max_weeks_ahead.value = '1';
+      f.same_day_free.checked = true;
+      f.rules.value = [
+        '【主光路預約規則】',
+        '1. 尖峰時段為每日 08:00–17:00。',
+        '2. 每人每週最多預約 8 小時的尖峰時段（每週一 00:00 重新計算）。',
+        '3. 當天預約當天還沒有人預約的尖峰時段，不受 8 小時上限限制，也不扣本週時數。',
+        '4. 只能預約本週與下週的時段（最遠到下週日），不可預約兩週後的時間。',
+        '5. 管理員與設備負責人不受以上限制。',
+      ].join('\n');
     }
     function toggleAll(on) {
       document.querySelectorAll('.grant-eq').forEach(cb => cb.checked = on);

@@ -15,15 +15,16 @@ import threading
 import time as _time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 DT_FMT = "%Y-%m-%d %H:%M"
 
 SCHEMA: Dict[str, List[str]] = {
     "users": ["id", "email", "name", "hashed_password", "role", "is_active", "professor"],
-    "equipments": ["id", "name", "location"],
+    "equipments": ["id", "name", "location", "rules", "peak_start", "peak_end",
+                   "peak_weekly_hours", "max_weeks_ahead", "same_day_free"],
     "bookings": ["id", "equipment_id", "user_id", "booker_name",
-                 "start_time", "end_time", "purpose", "status", "professor"],
+                 "start_time", "end_time", "purpose", "status", "professor", "quota_free"],
     "user_equipment_permissions": ["user_id", "equipment_id"],
     "user_equipment_superusers": ["user_id", "equipment_id"],
 }
@@ -58,6 +59,12 @@ class Equipment(_IdEq):
     id: int
     name: str
     location: str = ""
+    rules: str = ""               # 預約規則公告文字
+    peak_start: str = ""          # 尖峰開始，例如 "08:00"；空白代表沒有尖峰限制
+    peak_end: str = ""            # 尖峰結束，例如 "17:00"
+    peak_weekly_hours: str = ""   # 每人每週尖峰上限（小時）；空白代表不限
+    max_weeks_ahead: str = ""     # 1 = 只能預約本週與下週；空白代表不限
+    same_day_free: bool = False   # 當天預約當天空檔不受上限、不扣時數
     authorized_users: list = field(default_factory=list)
     superusers: list = field(default_factory=list)
     bookings: list = field(default_factory=list)
@@ -74,6 +81,7 @@ class Booking(_IdEq):
     purpose: str = ""
     status: str = "CONFIRMED"
     professor: str = ""
+    quota_free: bool = False      # 不計入每週尖峰時數（例如當天預約當天）
     equipment: Optional[Equipment] = None
     user: Optional[User] = None
 
@@ -93,7 +101,14 @@ class Snapshot:
                 professor=r.get("professor", ""),
             ))
         for r in tables["equipments"]:
-            self.equipments.append(Equipment(id=_int(r["id"]), name=r["name"], location=r["location"]))
+            self.equipments.append(Equipment(
+                id=_int(r["id"]), name=r["name"], location=r["location"],
+                rules=r.get("rules", ""), peak_start=r.get("peak_start", "").strip(),
+                peak_end=r.get("peak_end", "").strip(),
+                peak_weekly_hours=r.get("peak_weekly_hours", "").strip(),
+                max_weeks_ahead=r.get("max_weeks_ahead", "").strip(),
+                same_day_free=str(r.get("same_day_free", "")).upper() == "TRUE",
+            ))
 
         self.user_by_id = {u.id: u for u in self.users}
         self.user_by_email = {u.email.lower(): u for u in self.users}
@@ -119,6 +134,7 @@ class Snapshot:
                     end_time=datetime.strptime(r["end_time"], DT_FMT),
                     purpose=r["purpose"], status=r["status"] or "CONFIRMED",
                     professor=r.get("professor", ""),
+                    quota_free=str(r.get("quota_free", "")).upper() == "TRUE",
                 )
             except (ValueError, KeyError):
                 continue  # 有人手動在試算表打錯格式時，略過該列而不是讓整個網站壞掉
@@ -338,24 +354,32 @@ class SheetsDB:
         return False
 
     def create_booking(self, equipment_id: int, user_id: int, booker_name: str,
-                       start_dt: datetime, end_dt: datetime, purpose: str, professor: str = "") -> bool:
-        """成功回傳 True；時段衝突回傳 False。檢查與寫入在同一把鎖內完成。"""
+                       start_dt: datetime, end_dt: datetime, purpose: str, professor: str = "",
+                       validate: Optional[Callable] = None) -> str:
+        """新增預約。回傳 "ok"、"conflict"，或 validate 回傳的錯誤訊息。
+        validate(bookings_rows) 會在鎖內、以最新資料執行，回傳 (錯誤訊息或 None, 要額外寫入的欄位)。"""
         with self.lock:
             t = self._fresh()
             if self._has_conflict(t["bookings"], equipment_id, start_dt, end_dt):
-                return False
+                return "conflict"
+            extra = {}
+            if validate:
+                err, extra = validate(t["bookings"])
+                if err:
+                    return err
             self._append("bookings", {
                 "id": self._next_id(t["bookings"]), "equipment_id": equipment_id, "user_id": user_id,
                 "booker_name": booker_name.strip(), "start_time": start_dt.strftime(DT_FMT),
                 "end_time": end_dt.strftime(DT_FMT), "purpose": purpose.strip(), "status": "CONFIRMED",
-                "professor": professor.strip(),
+                "professor": professor.strip(), **(extra or {}),
             })
             self.invalidate()
-            return True
+            return "ok"
 
     def update_booking(self, booking_id: int, start_dt: datetime, end_dt: datetime,
-                       booker_name: str, purpose: str, professor: str) -> str:
-        """修改預約。回傳 "ok"、"conflict"（與其他預約重疊）或 "missing"（不存在或已取消）。"""
+                       booker_name: str, purpose: str, professor: str,
+                       validate: Optional[Callable] = None) -> str:
+        """修改預約。回傳 "ok"、"conflict"、"missing"（不存在或已取消），或 validate 回傳的錯誤訊息。"""
         with self.lock:
             t = self._fresh()
             row = next((r for r in t["bookings"] if _int(r["id"]) == booking_id), None)
@@ -363,12 +387,29 @@ class SheetsDB:
                 return "missing"
             if self._has_conflict(t["bookings"], _int(row["equipment_id"]), start_dt, end_dt, exclude_id=booking_id):
                 return "conflict"
+            extra = {}
+            if validate:
+                err, extra = validate(t["bookings"])
+                if err:
+                    return err
             self._update_row("bookings", row, {
                 "start_time": start_dt.strftime(DT_FMT), "end_time": end_dt.strftime(DT_FMT),
                 "booker_name": booker_name.strip(), "purpose": purpose.strip(), "professor": professor.strip(),
+                **(extra or {}),
             })
             self.invalidate()
             return "ok"
+
+    def update_equipment_rules(self, equipment_id: int, fields: dict) -> bool:
+        with self.lock:
+            t = self._fresh()
+            row = next((r for r in t["equipments"] if _int(r["id"]) == equipment_id), None)
+            if not row:
+                return False
+            allowed = {"rules", "peak_start", "peak_end", "peak_weekly_hours", "max_weeks_ahead", "same_day_free"}
+            self._update_row("equipments", row, {k: v for k, v in fields.items() if k in allowed})
+            self.invalidate()
+            return True
 
     def cancel_booking(self, booking_id: int):
         with self.lock:
