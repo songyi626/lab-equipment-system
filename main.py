@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import logging
 from datetime import datetime, date, timedelta, timezone
-from typing import Optional
+from typing import Optional, List
 from fastapi import FastAPI, Depends, HTTPException, Form, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -518,6 +518,7 @@ def cancel_booking(
 @app.get("/admin", response_class=HTMLResponse)
 def admin_page(
     request: Request,
+    user_id: int = 0,
     msg: Optional[str] = None,
     error: Optional[str] = None,
     snap: Snapshot = Depends(get_snapshot),
@@ -542,6 +543,9 @@ def admin_page(
             "users": users,
             "equipments": manageable_equipments,
             "is_admin": is_admin,
+            "selected_user_id": user_id if user_id in snap.user_by_id else (users[0].id if users else 0),
+            "granted_map": {u.id: [e.id for e in u.allowed_equipments] for u in users},
+            "super_map": {u.id: [e.id for e in u.superuser_equipments] for u in users},
             "msg": msg,
             "error": error
         }
@@ -593,27 +597,34 @@ def admin_add_user(
 @app.post("/admin/grant-permission")
 def admin_grant_perm(
     user_id: int = Form(...),
-    equipment_id: int = Form(...),
+    equipment_ids: List[int] = Form([]),
     as_superuser: bool = Form(False),
     store: SheetsDB = Depends(get_store),
     snap: Snapshot = Depends(get_snapshot),
     current_user: User = Depends(login_required)
 ):
-    equip = snap.equipment_by_id.get(equipment_id)
-    if not equip:
+    back = f"/admin?user_id={user_id}"
+    if not equipment_ids:
+        return RedirectResponse(url=f"{back}&error=請至少勾選一台設備", status_code=303)
+    equips = [snap.equipment_by_id.get(i) for i in equipment_ids]
+    if any(e is None for e in equips):
         raise HTTPException(status_code=404, detail="設備不存在")
 
-    can_manage = (current_user.role == "ADMIN") or (equip in current_user.superuser_equipments)
-    if not can_manage:
-        raise HTTPException(status_code=403, detail="您沒有管理此機台授權的權限")
+    not_allowed = [e.name for e in equips
+                   if not (current_user.role == "ADMIN" or e in current_user.superuser_equipments)]
+    if not_allowed:
+        raise HTTPException(status_code=403, detail=f"您沒有管理這些機台授權的權限：{'、'.join(not_allowed)}")
 
     if as_superuser and current_user.role != "ADMIN":
         raise HTTPException(status_code=403, detail="只有最高管理員可以指派機台負責人")
 
-    if user_id in snap.user_by_id:
-        store.grant(user_id, equipment_id, as_superuser)
-
-    return RedirectResponse(url="/admin?msg=授權成功！", status_code=303)
+    target = snap.user_by_id.get(user_id)
+    if not target:
+        return RedirectResponse(url="/admin?error=找不到這位成員", status_code=303)
+    store.grant(user_id, [e.id for e in equips], as_superuser)
+    names = "、".join(e.name for e in equips)
+    role = "負責人與操作權限" if as_superuser else "操作權限"
+    return RedirectResponse(url=f"{back}&msg=已為 {target.name} 開通 {names} 的{role}", status_code=303)
 
 # 解除機台權限
 @app.post("/admin/revoke-permission")
@@ -641,7 +652,7 @@ def admin_revoke_perm(
         else:
             store.revoke(user_id, equipment_id, superuser_only=False)
 
-    return RedirectResponse(url="/admin?msg=已解除該權限！", status_code=303)
+    return RedirectResponse(url=f"/admin?user_id={user_id}&msg=已解除該權限！", status_code=303)
 
 # 系統啟動：連線 Google 試算表、自動建立分頁與預設帳號
 @app.on_event("startup")
