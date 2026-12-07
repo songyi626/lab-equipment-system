@@ -11,6 +11,7 @@ from fastapi.templating import Jinja2Templates
 import jwt
 
 import sheets_db
+import rules as R
 from sheets_db import SheetsDB, Snapshot, User
 
 logger = logging.getLogger("uvicorn.error")
@@ -24,6 +25,9 @@ if not os.environ.get("SECRET_KEY"):
 ALGORITHM = "HS256"
 # 伺服器（Render）使用 UTC，「今天」一律用台灣時間計算
 TW_TZ = timezone(timedelta(hours=8))
+
+def tw_today():
+    return datetime.now(TW_TZ).date()
 COOKIE_NAME = "lab_token"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -280,6 +284,7 @@ def _booking_item(b, user: User, colors: dict) -> dict:
         "professor": b.professor or (b.user.professor if b.user else ""),
         "purpose": b.purpose or "",
         "can_manage": can_manage_booking(user, b),
+        "own_counted": b.user_id == user.id and not b.quota_free,
     }
 
 def _layout_lanes(items: list):
@@ -308,6 +313,57 @@ def _layout_lanes(items: list):
     if cluster:
         flush(cluster)
 
+def is_rule_exempt(user: User, equipment) -> bool:
+    """最高管理員與該設備負責人不受預約規則限制。"""
+    return user.role == "ADMIN" or equipment in user.superuser_equipments
+
+def _rule_validator(equip, user: User, start_dt, end_dt, exclude_id=None, force_exempt=False):
+    rule = R.rule_of(equip)
+    if not rule.active:
+        return None
+    exempt = force_exempt or is_rule_exempt(user, equip)
+    today = tw_today()
+
+    def validate(rows):
+        err, free = R.check_booking(rule, exempt, user.id, equip.id, start_dt, end_dt, today,
+                                    list(R.rows_to_tuples(rows)), exclude_id=exclude_id)
+        return err, {"quota_free": "TRUE" if free else "FALSE"}
+    return validate
+
+def rule_summary(equip, user: User, snap: Snapshot, today, extra_mondays=()) -> Optional[dict]:
+    """給畫面用：規則、公告、使用者在各週的尖峰已用／剩餘分鐘數。"""
+    rule = R.rule_of(equip)
+    if not rule.active and not (equip.rules or "").strip():
+        return None
+    exempt = is_rule_exempt(user, equip)
+    this_monday = R.week_monday(today)
+    mondays = [this_monday, this_monday + timedelta(days=7), *extra_mondays]
+    tuples = list(R.bookings_to_tuples(snap.bookings))
+    weeks = {}
+    if rule.has_quota:
+        for m in dict.fromkeys(mondays):
+            used = R.used_minutes(rule, tuples, user.id, equip.id, m)
+            left = max(0, rule.weekly_minutes - used)
+            weeks[m.strftime("%Y-%m-%d")] = {"used": used, "left": left, "used_h": R.fmt_hours(used),
+                                             "left_h": R.fmt_hours(left),
+                                             "pct": min(100, round(used * 100 / rule.weekly_minutes)) if rule.weekly_minutes else 100}
+    last = R.last_bookable_date(rule, today)
+    return {
+        "eq": equip, "text": (equip.rules or "").strip(), "exempt": exempt,
+        "has_quota": rule.has_quota,
+        "peak": f"{equip.peak_start}–{equip.peak_end}" if rule.has_peak else "",
+        "weekly_hours": R.fmt_hours(rule.weekly_minutes) if rule.has_quota else "",
+        "this_week": weeks.get(this_monday.strftime("%Y-%m-%d")),
+        "next_week": weeks.get((this_monday + timedelta(days=7)).strftime("%Y-%m-%d")),
+        "last_date": last,
+        "js": {
+            "ps": rule.peak_start, "pe": rule.peak_end,
+            "weekly": rule.weekly_minutes if rule.has_quota else None,
+            "last": last.strftime("%Y-%m-%d") if last else None,
+            "sameDay": rule.same_day_free, "exempt": exempt, "weeks": weeks,
+        },
+    }
+
 @app.get("/calendar", response_class=HTMLResponse)
 def calendar_view(
     request: Request,
@@ -330,7 +386,7 @@ def calendar_view(
     def url(v=view, eq=eq_param, wo=week_offset, mo=month_offset):
         return f"/calendar?view={v}&equipment_id={eq}&week_offset={wo}&month_offset={mo}"
 
-    today = datetime.now(TW_TZ).date()
+    today = tw_today()
     this_monday = today - timedelta(days=today.weekday())
 
     all_bookings = [b for e in shown for b in e.bookings if b.status == "CONFIRMED"]
@@ -359,7 +415,16 @@ def calendar_view(
             day_blocks[key].append(it)
         for blocks in day_blocks.values():
             _layout_lanes(blocks)
+        peak_band = None
+        if selected_equipment:
+            rule = R.rule_of(selected_equipment)
+            if rule.has_peak:
+                ps, pe = max(rule.peak_start, DAY_START_MIN), min(rule.peak_end, DAY_END_MIN)
+                if pe > ps:
+                    peak_band = {"top": (ps - DAY_START_MIN) / STEP_MINUTES * SLOT_PX,
+                                 "height": (pe - ps) / STEP_MINUTES * SLOT_PX}
         ctx.update(
+            peak_band=peak_band,
             week_dates=week_dates, day_blocks=day_blocks, total_px=total_px,
             hour_labels=[_fmt_min(t) for t in range(DAY_START_MIN, DAY_END_MIN, 60)],
             title=f"{week_dates[0]:%Y/%m/%d} ~ {week_dates[-1]:%m/%d}",
@@ -401,6 +466,11 @@ def calendar_view(
 
     is_superuser_for_any = (current_user.role == "ADMIN") or (len(current_user.superuser_equipments) > 0)
 
+    extra = [ctx["week_dates"][0]] if view == "week" else []
+    summaries = {e.id: rule_summary(e, current_user, snap, today, extra) for e in equipments}
+    rule_cards = [summaries[e.id] for e in shown if summaries.get(e.id)]
+    rules_js = {e.id: summaries[e.id]["js"] for e in equipments if summaries.get(e.id)}
+
     return templates.TemplateResponse(
         request=request,
         name="calendar.html",
@@ -421,6 +491,9 @@ def calendar_view(
             "day_start_min": DAY_START_MIN,
             "day_end_min": DAY_END_MIN,
             "is_superuser_for_any": is_superuser_for_any,
+            "rule_cards": rule_cards,
+            "rules_js": rules_js,
+            "today_str": today.strftime("%Y-%m-%d"),
             "msg": msg,
             "error": error,
             **ctx,
@@ -455,9 +528,13 @@ def make_booking(
     professor = professor.strip() or current_user.professor
     if not professor:
         return RedirectResponse(url=_with_param(back, "error", "請填寫指導教授"), status_code=303)
-    ok = store.create_booking(equipment_id, current_user.id, user_name, start_dt, end_dt, purpose, professor)
-    if not ok:
+    validate = _rule_validator(equip, current_user, start_dt, end_dt)
+    result = store.create_booking(equipment_id, current_user.id, user_name, start_dt, end_dt, purpose, professor,
+                                  validate=validate)
+    if result == "conflict":
         return RedirectResponse(url=_with_param(back, "error", f"{equip.name} 在 {date_str} {start_time}～{end_time} 與其他預約時間重疊"), status_code=303)
+    if result != "ok":
+        return RedirectResponse(url=_with_param(back, "error", f"{equip.name}：{result}"), status_code=303)
     return RedirectResponse(url=_with_param(back, "msg", f"已預約 {equip.name}：{date_str} {start_time}～{end_time}"), status_code=303)
 
 # 修改預約：本人、最高管理員、該設備負責人
@@ -489,7 +566,17 @@ def update_booking(
     if not professor:
         return RedirectResponse(url=_with_param(back, "error", "請填寫指導教授"), status_code=303)
 
-    result = store.update_booking(booking_id, start_dt, end_dt, user_name or b.booker_name, purpose, professor)
+    validate = None
+    if b.equipment:
+        # 規則依「預約者本人」計算；管理員或負責人代為修改時不受限
+        owner = b.user or current_user
+        exempt_editor = current_user.role == "ADMIN" or b.equipment in current_user.superuser_equipments
+        validate = _rule_validator(b.equipment, owner, start_dt, end_dt, exclude_id=booking_id,
+                                   force_exempt=exempt_editor)
+    result = store.update_booking(booking_id, start_dt, end_dt, user_name or b.booker_name, purpose, professor,
+                                  validate=validate)
+    if result not in ("ok", "conflict", "missing"):
+        return RedirectResponse(url=_with_param(back, "error", f"{b.equipment.name if b.equipment else ''}：{result}"), status_code=303)
     if result == "conflict":
         return RedirectResponse(url=_with_param(back, "error", f"{date_str} {start_time}～{end_time} 與其他預約時間重疊，未修改"), status_code=303)
     if result == "missing":
@@ -519,6 +606,7 @@ def cancel_booking(
 def admin_page(
     request: Request,
     user_id: int = 0,
+    rules_eq: int = 0,
     msg: Optional[str] = None,
     error: Optional[str] = None,
     snap: Snapshot = Depends(get_snapshot),
@@ -545,6 +633,7 @@ def admin_page(
             "is_admin": is_admin,
             "selected_user_id": user_id if user_id in snap.user_by_id else (users[0].id if users else 0),
             "granted_map": {u.id: [e.id for e in u.allowed_equipments] for u in users},
+            "rules_eq": rules_eq,
             "super_map": {u.id: [e.id for e in u.superuser_equipments] for u in users},
             "msg": msg,
             "error": error
@@ -562,6 +651,50 @@ def admin_add_equipment(
         raise HTTPException(status_code=403, detail="僅最高管理員可新增設備")
     store.create_equipment(name, location)
     return RedirectResponse(url="/admin?msg=設備建立成功", status_code=303)
+
+# 設定設備預約規則（最高管理員，或該設備負責人）
+@app.post("/admin/equipment-rules")
+def admin_equipment_rules(
+    equipment_id: int = Form(...),
+    rules: str = Form(""),
+    peak_start: str = Form(""),
+    peak_end: str = Form(""),
+    peak_weekly_hours: str = Form(""),
+    max_weeks_ahead: str = Form(""),
+    same_day_free: bool = Form(False),
+    store: SheetsDB = Depends(get_store),
+    snap: Snapshot = Depends(get_snapshot),
+    current_user: User = Depends(login_required)
+):
+    back = f"/admin?rules_eq={equipment_id}"
+    equip = snap.equipment_by_id.get(equipment_id)
+    if not equip:
+        raise HTTPException(status_code=404, detail="設備不存在")
+    if not is_rule_exempt(current_user, equip):
+        raise HTTPException(status_code=403, detail="只有最高管理員或該設備負責人可以設定規則")
+
+    peak_start, peak_end = peak_start.strip(), peak_end.strip()
+    if bool(peak_start) != bool(peak_end):
+        return RedirectResponse(url=f"{back}&error=尖峰開始與結束時間要一起填，或一起留空", status_code=303)
+    if peak_start and (R._hhmm(peak_start) is None or R._hhmm(peak_end) is None
+                       or R._hhmm(peak_end) <= R._hhmm(peak_start)):
+        return RedirectResponse(url=f"{back}&error=尖峰時間格式應為 HH:MM，且結束要晚於開始", status_code=303)
+    for label, v, kind in (("每週尖峰上限", peak_weekly_hours, float), ("可提前週數", max_weeks_ahead, int)):
+        if v.strip():
+            try:
+                if kind(v) < 0:
+                    raise ValueError
+            except ValueError:
+                return RedirectResponse(url=f"{back}&error={label}必須是不小於 0 的數字", status_code=303)
+    if peak_weekly_hours.strip() and not peak_start:
+        return RedirectResponse(url=f"{back}&error=設定每週尖峰上限前，請先填尖峰時段", status_code=303)
+
+    store.update_equipment_rules(equipment_id, {
+        "rules": rules.strip(), "peak_start": peak_start, "peak_end": peak_end,
+        "peak_weekly_hours": peak_weekly_hours.strip(), "max_weeks_ahead": max_weeks_ahead.strip(),
+        "same_day_free": "TRUE" if same_day_free else "FALSE",
+    })
+    return RedirectResponse(url=f"{back}&msg=已更新「{equip.name}」的預約規則", status_code=303)
 
 # 刪除設備（連帶清理預約與授權）
 @app.post("/admin/delete-equipment")
