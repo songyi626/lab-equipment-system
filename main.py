@@ -204,10 +204,11 @@ def logout():
     return res
 
 # ================= 預約時間設定 =================
-DAY_START = "08:00"   # 週曆與可預約的最早時間
-DAY_END = "22:00"     # 週曆與可預約的最晚時間
+DAY_START = "00:00"   # 週曆與可預約的最早時間
+DAY_END = "24:00"     # 週曆與可預約的最晚時間（24:00 = 隔天 00:00）
 STEP_MINUTES = 30     # 時間選單的間隔（分鐘）
-SLOT_PX = 24          # 週曆上每一格（STEP_MINUTES）的高度
+SLOT_PX = 20          # 週曆上每一格（STEP_MINUTES）的高度
+SCROLL_TO = "07:00"   # 週曆打開時捲到的時間
 MONTH_CELL_MAX = 4    # 月曆每格最多顯示幾筆，其餘顯示「還有 N 筆」
 
 def _to_min(hhmm: str) -> int:
@@ -262,13 +263,19 @@ def _parse_range(date_str: str, start_time: str, end_time: str):
     if start_time not in TIME_OPTIONS or end_time not in TIME_OPTIONS:
         return None, None, f"時間必須在 {DAY_START}～{DAY_END} 之間，且以 {STEP_MINUTES} 分鐘為單位"
     try:
-        start_dt = datetime.strptime(f"{date_str} {start_time}", "%Y-%m-%d %H:%M")
-        end_dt = datetime.strptime(f"{date_str} {end_time}", "%Y-%m-%d %H:%M")
+        day = datetime.strptime(date_str, "%Y-%m-%d")
     except ValueError:
         return None, None, "日期格式不正確"
+    start_dt = day + timedelta(minutes=_to_min(start_time))
+    end_dt = day + timedelta(minutes=_to_min(end_time))   # 24:00 會變成隔天 00:00
     if end_dt <= start_dt:
         return None, None, "結束時間必須晚於開始時間"
     return start_dt, end_dt, None
+
+def _end_label(start, end) -> str:
+    if end.date() > start.date() and end.hour == 0 and end.minute == 0:
+        return "24:00"
+    return end.strftime("%H:%M")
 
 def _booking_item(b, user: User, colors: dict) -> dict:
     eq = b.equipment
@@ -279,7 +286,7 @@ def _booking_item(b, user: User, colors: dict) -> dict:
         "color": colors.get(eq.id if eq else 0, PALETTE[-1]),
         "date": b.start_time.strftime("%Y-%m-%d"),
         "start": b.start_time.strftime("%H:%M"),
-        "end": b.end_time.strftime("%H:%M"),
+        "end": _end_label(b.start_time, b.end_time),
         "name": b.booker_name or (b.user.name if b.user else ""),
         "professor": b.professor or (b.user.professor if b.user else ""),
         "purpose": b.purpose or "",
@@ -487,6 +494,7 @@ def calendar_view(
             "equipment_url_base": f"/calendar?view={view}&week_offset={week_offset}&month_offset={month_offset}&equipment_id=",
             "time_options": TIME_OPTIONS,
             "slot_px": SLOT_PX,
+            "scroll_to_px": max(0, (_to_min(SCROLL_TO) - DAY_START_MIN) // STEP_MINUTES * SLOT_PX),
             "step_minutes": STEP_MINUTES,
             "day_start_min": DAY_START_MIN,
             "day_end_min": DAY_END_MIN,
