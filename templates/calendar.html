@@ -16,8 +16,8 @@
       </span>
     </div>
     <div class="flex items-center space-x-3">
-      <button onclick="openModal('passwordModal')" class="text-xs text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded border">
-        修改密碼
+      <button onclick="openModal('profileModal')" class="text-xs text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded border">
+        個人設定
       </button>
       {% if is_superuser_for_any %}
       <a href="/admin" class="text-xs bg-indigo-50 text-indigo-600 hover:bg-indigo-100 px-3 py-1.5 rounded font-medium border border-indigo-200">
@@ -222,12 +222,26 @@
     </div>
   </div>
 
-  <!-- 修改密碼彈窗 -->
-  <div id="passwordModal" class="fixed inset-0 bg-black/40 hidden items-center justify-center p-4 z-50">
+  <!-- 個人設定彈窗：指導教授＋密碼 -->
+  <div id="profileModal" class="fixed inset-0 bg-black/40 hidden items-center justify-center p-4 z-50">
     <div class="bg-white rounded-xl max-w-sm w-full p-6 shadow-xl border">
-      <h3 class="text-lg font-bold text-slate-800 mb-3">更改個人密碼</h3>
+      <h3 class="text-lg font-bold text-slate-800 mb-4">個人設定</h3>
+
+      <form action="/update-profile" method="post" class="space-y-3">
+        <input type="hidden" name="redirect_to" value="/calendar">
+        <h4 class="text-sm font-semibold text-slate-700">指導教授</h4>
+        <p class="text-xs text-slate-500">之後預約時會自動帶入這位教授。</p>
+        <input type="text" name="professor" required value="{{ current_user.professor }}" placeholder="如：陳志明" class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <div class="flex justify-end">
+          <button type="submit" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium">儲存指導教授</button>
+        </div>
+      </form>
+
+      <hr class="my-5">
+
       <form action="/change-password" method="post" class="space-y-3">
         <input type="hidden" name="redirect_to" value="/calendar">
+        <h4 class="text-sm font-semibold text-slate-700">修改密碼</h4>
         <div>
           <label class="block text-xs font-semibold text-slate-600 mb-1">目前舊密碼</label>
           <input type="password" name="old_password" required placeholder="••••••••" class="w-full border rounded-lg px-3 py-2 text-sm">
@@ -236,11 +250,14 @@
           <label class="block text-xs font-semibold text-slate-600 mb-1">設定新密碼</label>
           <input type="password" name="new_password" required placeholder="••••••••" class="w-full border rounded-lg px-3 py-2 text-sm">
         </div>
-        <div class="flex justify-end space-x-2 pt-2">
-          <button type="button" onclick="closeModal('passwordModal')" class="px-3 py-1.5 border rounded-lg text-xs text-slate-600">取消</button>
-          <button type="submit" class="px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-medium">確認修改</button>
+        <div class="flex justify-end">
+          <button type="submit" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium">確認修改密碼</button>
         </div>
       </form>
+
+      <div class="flex justify-end mt-5 pt-3 border-t">
+        <button type="button" onclick="closeModal('profileModal')" class="px-4 py-2 border rounded-lg text-sm text-slate-600 hover:bg-slate-100">關閉</button>
+      </div>
     </div>
   </div>
 
