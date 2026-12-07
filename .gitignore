@@ -1,0 +1,5 @@
+# Google 服務帳戶金鑰等同密碼，絕對不要上傳
+*.json
+__pycache__/
+*.db
+.env
