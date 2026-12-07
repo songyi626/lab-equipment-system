@@ -30,80 +30,86 @@
 
   <main class="max-w-7xl mx-auto p-6">
     {% if error %}
-    <div class="bg-red-50 text-red-700 p-3 rounded-lg text-sm mb-4 border border-red-200">
-      {{ error }}
-    </div>
+    <div class="bg-red-50 text-red-700 p-3 rounded-lg text-sm mb-4 border border-red-200">{{ error }}</div>
     {% endif %}
     {% if msg %}
-    <div class="bg-emerald-50 text-emerald-700 p-3 rounded-lg text-sm mb-4 border border-emerald-200">
-      {{ msg }}
-    </div>
+    <div class="bg-emerald-50 text-emerald-700 p-3 rounded-lg text-sm mb-4 border border-emerald-200">{{ msg }}</div>
     {% endif %}
 
-    <!-- 切換設備與週數 -->
-    <div class="flex flex-wrap justify-between items-center mb-6 gap-4 bg-white p-4 rounded-xl shadow-sm border">
-      <div class="flex items-center space-x-3">
-        <label class="font-medium text-slate-700">選擇設備：</label>
-        <select onchange="location.href='/calendar?equipment_id=' + this.value + '&week_offset={{ week_offset }}'" class="border rounded-lg px-3 py-1.5 bg-slate-50 font-medium">
-          {% for eq in equipments %}
-          <option value="{{ eq.id }}" {% if selected_equipment and selected_equipment.id == eq.id %}selected{% endif %}>
-            {{ eq.name }} ({{ eq.location }})
-          </option>
-          {% endfor %}
-        </select>
-      </div>
-
-      <div class="flex items-center space-x-2">
-        <a href="/calendar?equipment_id={{ selected_equipment.id if selected_equipment else '' }}&week_offset={{ week_offset - 1 }}" class="px-3 py-1 border rounded bg-white hover:bg-slate-50 text-sm">上一週</a>
-        <span class="font-semibold px-2 text-slate-700">
-          {{ week_dates[0].strftime('%Y/%m/%d') }} ~ {{ week_dates[-1].strftime('%m/%d') }}
-        </span>
-        <a href="/calendar?equipment_id={{ selected_equipment.id if selected_equipment else '' }}&week_offset={{ week_offset + 1 }}" class="px-3 py-1 border rounded bg-white hover:bg-slate-50 text-sm">下一週</a>
-        {% if week_offset != 0 %}
-        <a href="/calendar?equipment_id={{ selected_equipment.id if selected_equipment else '' }}&week_offset=0" class="text-xs text-blue-600 underline ml-2">回到本週</a>
-        {% endif %}
-        {% if selected_equipment %}
-        <button onclick="openBookingModal('{{ (today if week_offset == 0 else week_dates[0]).strftime('%Y-%m-%d') }}', null)" class="ml-3 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium">＋ 新增預約</button>
-        {% endif %}
-      </div>
-    </div>
-
-    {% if not selected_equipment %}
+    {% if not equipments %}
     <div class="bg-amber-50 p-6 rounded-lg text-amber-700 text-center border border-amber-200">
       您目前沒有任何機台的預約權限，請聯絡該機台負責人或管理員為您開通！
     </div>
     {% else %}
-    <p class="text-xs text-slate-500 mb-2">點選週曆上的空白處即可預約該時段；點選已預約的色塊可查看詳細資訊。</p>
 
-    <!-- 週曆（依實際時間長度顯示） -->
+    <!-- 工具列：設備、週／月、切換日期 -->
+    <div class="flex flex-wrap justify-between items-center mb-3 gap-4 bg-white p-4 rounded-xl shadow-sm border">
+      <div class="flex items-center gap-3 flex-wrap">
+        <label class="font-medium text-slate-700">設備：</label>
+        <select onchange="location.href='{{ equipment_url_base }}' + this.value" class="border rounded-lg px-3 py-1.5 bg-slate-50 font-medium">
+          <option value="0" {% if not selected_equipment %}selected{% endif %}>全部設備</option>
+          {% for eq in equipments %}
+          <option value="{{ eq.id }}" {% if selected_equipment and selected_equipment.id == eq.id %}selected{% endif %}>
+            {{ eq.name }}{% if eq.location %} ({{ eq.location }}){% endif %}
+          </option>
+          {% endfor %}
+        </select>
+        <div class="inline-flex rounded-lg border overflow-hidden text-sm">
+          <a href="{{ week_url }}" class="px-3 py-1.5 {% if view == 'week' %}bg-slate-800 text-white{% else %}bg-white text-slate-600 hover:bg-slate-50{% endif %}">週</a>
+          <a href="{{ month_url }}" class="px-3 py-1.5 border-l {% if view == 'month' %}bg-slate-800 text-white{% else %}bg-white text-slate-600 hover:bg-slate-50{% endif %}">月</a>
+        </div>
+      </div>
+
+      <div class="flex items-center space-x-2">
+        <a href="{{ prev_url }}" class="px-3 py-1 border rounded bg-white hover:bg-slate-50 text-sm">{% if view == 'week' %}上一週{% else %}上個月{% endif %}</a>
+        <span class="font-semibold px-2 text-slate-700">{{ title }}</span>
+        <a href="{{ next_url }}" class="px-3 py-1 border rounded bg-white hover:bg-slate-50 text-sm">{% if view == 'week' %}下一週{% else %}下個月{% endif %}</a>
+        {% if today_url %}
+        <a href="{{ today_url }}" class="text-xs text-blue-600 underline ml-2">回到今天</a>
+        {% endif %}
+        <button onclick="openBookingModal('{{ default_date }}', null)" class="ml-3 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium">＋ 新增預約</button>
+      </div>
+    </div>
+
+    <!-- 設備顏色說明 -->
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-2 mb-3 text-xs text-slate-600">
+      {% for eq, c in legend %}
+      <span class="inline-flex items-center gap-1.5">
+        <span class="inline-block w-3.5 h-3.5 rounded" style="background: {{ c[0] }}; border: 1px solid {{ c[1] }};"></span>{{ eq.name }}
+      </span>
+      {% endfor %}
+      <span class="text-slate-400 ml-auto">點空白處新增預約；點色塊查看、修改或取消</span>
+    </div>
+
+    {% if view == 'week' %}
+    <!-- ======== 週檢視 ======== -->
     <div class="bg-white rounded-xl shadow-sm border overflow-x-auto">
       <div class="min-w-[900px]">
-        <!-- 標題列 -->
         <div class="grid border-b bg-slate-100" style="grid-template-columns: 64px repeat(7, minmax(0, 1fr));">
           <div class="p-3 text-slate-600 font-semibold text-center text-sm border-r">時間</div>
           {% for d in week_dates %}
           {% if d == today %}
           <div class="p-3 text-center border-r font-semibold text-blue-700 bg-blue-100 border-t-4 border-t-blue-500">
-            <div>{{ ['週一', '週二', '週三', '週四', '週五', '週六', '週日'][d.weekday()] }}
+            <div>{{ weekdays[d.weekday()] }}
               <span class="ml-1 bg-blue-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full align-middle">今天</span>
             </div>
             <div class="text-xs text-blue-500 font-semibold">{{ d.strftime('%m/%d') }}</div>
           </div>
           {% else %}
           <div class="p-3 text-center border-r font-semibold text-slate-700">
-            <div>{{ ['週一', '週二', '週三', '週四', '週五', '週六', '週日'][d.weekday()] }}</div>
+            <div>{{ weekdays[d.weekday()] }}</div>
             <div class="text-xs text-slate-400 font-normal">{{ d.strftime('%m/%d') }}</div>
           </div>
           {% endif %}
           {% endfor %}
         </div>
 
-        <!-- 時間格 -->
         <div class="grid" style="grid-template-columns: 64px repeat(7, minmax(0, 1fr));">
-          <!-- 左側時間刻度 -->
           <div class="relative border-r bg-slate-50" style="height: {{ total_px }}px;">
             {% for h in hour_labels %}
-            <div class="absolute right-2 text-[11px] text-slate-500 -translate-y-1/2" style="top: {{ loop.index0 * slot_px * (60 // step_minutes) }}px;">{% if not loop.first %}{{ h }}{% endif %}</div>
+            {% if not loop.first %}
+            <div class="absolute right-2 text-[11px] text-slate-500 -translate-y-1/2" style="top: {{ loop.index0 * slot_px * (60 // step_minutes) }}px;">{{ h }}</div>
+            {% endif %}
             {% endfor %}
             <div class="absolute right-2 top-1 text-[11px] text-slate-500">{{ hour_labels[0] }}</div>
           </div>
@@ -114,21 +120,18 @@
                style="height: {{ total_px }}px;
                       background-image: repeating-linear-gradient(to bottom, transparent 0, transparent {{ slot_px * (60 // step_minutes) - 1 }}px, #e2e8f0 {{ slot_px * (60 // step_minutes) - 1 }}px, #e2e8f0 {{ slot_px * (60 // step_minutes) }}px);"
                onclick="clickDay(event, '{{ date_str }}')">
-            {% for blk in day_blocks[date_str] %}
-            {% set b = blk.b %}
-            <div class="booking-block absolute left-1 right-1 rounded-md border border-rose-300 bg-rose-100 hover:bg-rose-200 px-1.5 py-0.5 overflow-hidden text-left shadow-sm cursor-pointer"
-                 style="top: {{ blk.top + 1 }}px; height: {{ blk.height - 2 }}px;"
-                 data-name="{{ b.booker_name or (b.user.name if b.user else '') }}"
-                 data-professor="{{ blk.professor }}"
-                 data-time="{{ date_str }} {{ blk.time }}"
-                 data-purpose="{{ b.purpose or '實驗預約' }}"
-                 data-id="{{ b.id }}"
-                 data-cancel="{{ 1 if blk.can_cancel else 0 }}"
+            {% for it in day_blocks[date_str] %}
+            <div class="booking absolute rounded-md px-1.5 py-0.5 overflow-hidden text-left shadow-sm cursor-pointer hover:brightness-95"
+                 style="top: {{ it.top + 1 }}px; height: {{ it.height - 2 }}px; left: calc({{ it.left }}% + 2px); width: calc({{ it.width }}% - 4px);
+                        background: {{ it.color[0] }}; border: 1px solid {{ it.color[1] }}; border-left-width: 4px; color: {{ it.color[2] }};"
+                 {% include "_booking_data.html" %}
                  onclick="event.stopPropagation(); openDetail(this)">
-              <div class="text-[11px] font-bold text-rose-800 truncate">{{ blk.time }} {{ b.booker_name or (b.user.name if b.user else '') }}</div>
-              {% if blk.height >= 2 * slot_px %}
-              <div class="text-[10px] text-rose-700 truncate">{% if blk.professor %}{{ blk.professor }} 老師{% endif %}</div>
-              <div class="text-[10px] text-slate-500 truncate">{{ b.purpose or '實驗預約' }}</div>
+              <div class="text-[11px] font-bold truncate">{{ it.start }}–{{ it.end }} {{ it.name }}</div>
+              {% if it.height >= 2 * slot_px %}
+              <div class="text-[10px] truncate">{{ it.eq_name }}</div>
+              {% endif %}
+              {% if it.height >= 3 * slot_px %}
+              <div class="text-[10px] truncate opacity-80">{% if it.professor %}{{ it.professor }} 老師{% endif %}</div>
               {% endif %}
             </div>
             {% endfor %}
@@ -137,36 +140,84 @@
         </div>
       </div>
     </div>
+
+    {% else %}
+    <!-- ======== 月檢視 ======== -->
+    <div class="bg-white rounded-xl shadow-sm border overflow-x-auto">
+      <div class="min-w-[900px]">
+        <div class="grid grid-cols-7 border-b bg-slate-100">
+          {% for w in weekdays %}
+          <div class="p-2 text-center text-sm font-semibold text-slate-600 {% if not loop.last %}border-r{% endif %}">{{ w }}</div>
+          {% endfor %}
+        </div>
+        {% for row in weeks %}
+        <div class="grid grid-cols-7 {% if not loop.last %}border-b{% endif %}">
+          {% for cell in row %}
+          <div class="min-h-[120px] p-1.5 cursor-pointer {% if not loop.last %}border-r{% endif %}
+                      {% if cell.date == today %}bg-blue-50 ring-2 ring-inset ring-blue-400{% elif not cell.in_month %}bg-slate-50{% endif %}"
+               onclick="openBookingModal('{{ cell.date_str }}', null)">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-xs font-semibold {% if cell.date == today %}bg-blue-600 text-white rounded-full px-1.5{% elif cell.in_month %}text-slate-700{% else %}text-slate-400{% endif %}">
+                {{ cell.date.day }}
+              </span>
+              {% if cell.date == today %}<span class="text-[10px] font-bold text-blue-600">今天</span>{% endif %}
+            </div>
+            <div class="space-y-1">
+              {% for it in cell.bookings %}
+              <div class="booking text-[11px] leading-tight rounded px-1 py-0.5 truncate hover:brightness-95"
+                   style="background: {{ it.color[0] }}; border-left: 3px solid {{ it.color[1] }}; color: {{ it.color[2] }};"
+                   {% include "_booking_data.html" %}
+                   onclick="event.stopPropagation(); openDetail(this)">
+                <b>{{ it.start }}</b> {{ it.eq_name }} · {{ it.name }}
+              </div>
+              {% endfor %}
+              {% if cell.more %}
+              <a href="{{ cell.week_url }}" onclick="event.stopPropagation()" class="block text-[11px] text-blue-600 hover:underline px-1">還有 {{ cell.more }} 筆…</a>
+              {% endif %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
     {% endif %}
   </main>
 
-  <!-- 預約彈窗 -->
+  <!-- 預約／修改預約 彈窗 -->
   <div id="bookingModal" class="fixed inset-0 bg-black/40 hidden items-center justify-center p-4 z-50">
     <div class="bg-white rounded-xl max-w-sm w-full p-6 shadow-xl border">
-      <h3 class="text-lg font-bold text-slate-800 mb-2">預約機台</h3>
-      <p class="text-sm text-slate-500 mb-4">
-        機台：<span class="font-medium text-slate-700">{{ selected_equipment.name if selected_equipment else '' }}</span>
-      </p>
+      <h3 id="bookingTitle" class="text-lg font-bold text-slate-800 mb-4">預約機台</h3>
 
-      <form action="/book" method="post" class="space-y-4" onsubmit="return checkTimes()">
-        <input type="hidden" name="equipment_id" value="{{ selected_equipment.id if selected_equipment else '' }}">
-        <input type="hidden" name="week_offset" value="{{ week_offset }}">
+      <form id="bookingForm" action="/book" method="post" class="space-y-4" onsubmit="return checkTimes()">
+        <input type="hidden" name="back" value="{{ back }}">
+        <input type="hidden" name="booking_id" id="fBookingId" disabled>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 mb-1">設備</label>
+          <select name="equipment_id" id="fEquipment" class="w-full border rounded-lg px-3 py-2 text-sm bg-white disabled:bg-slate-100 disabled:text-slate-600">
+            {% for eq in equipments %}
+            <option value="{{ eq.id }}" {% if selected_equipment and selected_equipment.id == eq.id %}selected{% endif %}>{{ eq.name }}</option>
+            {% endfor %}
+          </select>
+        </div>
 
         <div>
           <label class="block text-xs font-semibold text-slate-600 mb-1">日期</label>
-          <input type="date" name="date_str" id="modalDate" required class="w-full border rounded-lg px-3 py-2 text-sm">
+          <input type="date" name="date_str" id="fDate" required class="w-full border rounded-lg px-3 py-2 text-sm">
         </div>
 
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1">開始時間</label>
-            <select name="start_time" id="modalStart" onchange="syncEnd()" class="w-full border rounded-lg px-3 py-2 text-sm bg-white">
+            <select name="start_time" id="fStart" onchange="syncEnd()" class="w-full border rounded-lg px-3 py-2 text-sm bg-white">
               {% for t in time_options[:-1] %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
             </select>
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1">結束時間</label>
-            <select name="end_time" id="modalEnd" class="w-full border rounded-lg px-3 py-2 text-sm bg-white">
+            <select name="end_time" id="fEnd" class="w-full border rounded-lg px-3 py-2 text-sm bg-white">
               {% for t in time_options[1:] %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
             </select>
           </div>
@@ -174,27 +225,23 @@
         <p id="timeError" class="text-xs text-rose-600 hidden">結束時間必須晚於開始時間</p>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">
-            預約人姓名 <span class="text-rose-500">* (必填)</span>
-          </label>
-          <input type="text" name="user_name" required value="{{ current_user.name }}" placeholder="請輸入姓名" class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+          <label class="block text-xs font-semibold text-slate-600 mb-1">預約人姓名 <span class="text-rose-500">* (必填)</span></label>
+          <input type="text" name="user_name" id="fName" required placeholder="請輸入姓名" class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">
-            指導教授 <span class="text-rose-500">* (必填)</span>
-          </label>
-          <input type="text" name="professor" required value="{{ current_user.professor }}" placeholder="如：陳志明" class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+          <label class="block text-xs font-semibold text-slate-600 mb-1">指導教授 <span class="text-rose-500">* (必填)</span></label>
+          <input type="text" name="professor" id="fProfessor" required placeholder="如：陳志明" class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
         </div>
 
         <div>
           <label class="block text-xs font-semibold text-slate-600 mb-1">實驗樣品 / 目的說明 (選填)</label>
-          <input type="text" name="purpose" placeholder="如：薄膜發光量測" class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+          <input type="text" name="purpose" id="fPurpose" placeholder="如：薄膜發光量測" class="w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
         </div>
 
         <div class="flex justify-end space-x-2 pt-2">
           <button type="button" onclick="closeModal('bookingModal')" class="px-4 py-2 border rounded-lg text-sm text-slate-600 hover:bg-slate-100">取消</button>
-          <button type="submit" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium">送出預約</button>
+          <button type="submit" id="bookingSubmit" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium">送出預約</button>
         </div>
       </form>
     </div>
@@ -205,17 +252,18 @@
     <div class="bg-white rounded-xl max-w-sm w-full p-6 shadow-xl border">
       <h3 class="text-lg font-bold text-slate-800 mb-3">預約資訊</h3>
       <dl class="text-sm space-y-2 mb-4">
-        <div class="flex"><dt class="w-20 text-slate-500">時間</dt><dd id="dTime" class="font-medium text-slate-800"></dd></div>
-        <div class="flex"><dt class="w-20 text-slate-500">預約人</dt><dd id="dName" class="font-medium text-slate-800"></dd></div>
-        <div class="flex"><dt class="w-20 text-slate-500">指導教授</dt><dd id="dProf" class="font-medium text-slate-800"></dd></div>
-        <div class="flex"><dt class="w-20 text-slate-500">目的</dt><dd id="dPurpose" class="text-slate-700"></dd></div>
+        <div class="flex"><dt class="w-20 text-slate-500 shrink-0">設備</dt><dd class="font-medium text-slate-800 flex items-center gap-1.5"><span id="dSwatch" class="inline-block w-3 h-3 rounded"></span><span id="dEquip"></span></dd></div>
+        <div class="flex"><dt class="w-20 text-slate-500 shrink-0">時間</dt><dd id="dTime" class="font-medium text-slate-800"></dd></div>
+        <div class="flex"><dt class="w-20 text-slate-500 shrink-0">預約人</dt><dd id="dName" class="font-medium text-slate-800"></dd></div>
+        <div class="flex"><dt class="w-20 text-slate-500 shrink-0">指導教授</dt><dd id="dProf" class="font-medium text-slate-800"></dd></div>
+        <div class="flex"><dt class="w-20 text-slate-500 shrink-0">目的</dt><dd id="dPurpose" class="text-slate-700"></dd></div>
       </dl>
-      <div class="flex justify-end space-x-2">
+      <div class="flex justify-end gap-2 flex-wrap">
+        <button type="button" id="editBtn" onclick="openEdit()" class="hidden px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium">修改時間</button>
         <form id="cancelForm" action="/cancel-booking" method="post" class="hidden" onsubmit="return confirm('確定取消此筆預約？')">
           <input type="hidden" name="booking_id" id="dId">
-          <input type="hidden" name="equipment_id" value="{{ selected_equipment.id if selected_equipment else '' }}">
-          <input type="hidden" name="week_offset" value="{{ week_offset }}">
-          <button type="submit" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-sm font-medium">取消這筆預約</button>
+          <input type="hidden" name="back" value="{{ back }}">
+          <button type="submit" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-sm font-medium">取消預約</button>
         </form>
         <button type="button" onclick="closeModal('detailModal')" class="px-4 py-2 border rounded-lg text-sm text-slate-600 hover:bg-slate-100">關閉</button>
       </div>
@@ -266,58 +314,88 @@
     const STEP = {{ step_minutes }};
     const DAY_START = {{ day_start_min }};
     const DAY_END = {{ day_end_min }};
+    const ME = { name: {{ current_user.name | tojson }}, professor: {{ (current_user.professor or '') | tojson }} };
+    const DEFAULT_EQ = {{ (selected_equipment.id if selected_equipment else (equipments[0].id if equipments else 0)) | tojson }};
+    let current = null;  // 目前在詳細資訊視窗中的預約
 
-    function fmt(min) {
-      return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0');
-    }
+    const $ = (id) => document.getElementById(id);
+    function fmt(min) { return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0'); }
     function toMin(t) { const [h, m] = t.split(':').map(Number); return h * 60 + m; }
+    function openModal(id) { $(id).classList.remove('hidden'); $(id).classList.add('flex'); }
+    function closeModal(id) { $(id).classList.add('hidden'); $(id).classList.remove('flex'); }
 
-    function openModal(id) {
-      const el = document.getElementById(id);
-      el.classList.remove('hidden'); el.classList.add('flex');
-    }
-    function closeModal(id) {
-      const el = document.getElementById(id);
-      el.classList.add('hidden'); el.classList.remove('flex');
-    }
-
-    // 點週曆空白處：依點擊位置帶入開始時間，結束時間預設 +2 小時
+    // 週檢視：依點擊位置帶入開始時間
     function clickDay(ev, dateStr) {
       const rect = ev.currentTarget.getBoundingClientRect();
-      const slot = Math.floor((ev.clientY - rect.top) / SLOT_PX);
-      openBookingModal(dateStr, DAY_START + slot * STEP);
+      openBookingModal(dateStr, DAY_START + Math.floor((ev.clientY - rect.top) / SLOT_PX) * STEP);
     }
 
-    function openBookingModal(dateStr, startMin) {
-      document.getElementById('modalDate').value = dateStr;
-      if (startMin === null) startMin = DAY_START;
+    function setTimes(startMin, endMin) {
       startMin = Math.min(Math.max(startMin, DAY_START), DAY_END - STEP);
-      document.getElementById('modalStart').value = fmt(startMin);
-      document.getElementById('modalEnd').value = fmt(Math.min(startMin + 120, DAY_END));
-      document.getElementById('timeError').classList.add('hidden');
+      $('fStart').value = fmt(startMin);
+      $('fEnd').value = fmt(Math.min(Math.max(endMin, startMin + STEP), DAY_END));
+    }
+
+    // 新增預約
+    function openBookingModal(dateStr, startMin) {
+      if (!$('fEquipment').options.length) return;
+      $('bookingForm').action = '/book';
+      $('bookingTitle').innerText = '預約機台';
+      $('bookingSubmit').innerText = '送出預約';
+      $('fBookingId').disabled = true; $('fBookingId').value = '';
+      $('fEquipment').disabled = false; $('fEquipment').value = DEFAULT_EQ;
+      $('fDate').value = dateStr;
+      const s = startMin === null ? 9 * 60 : startMin;
+      setTimes(s, s + 120);
+      $('fName').value = ME.name;
+      $('fProfessor').value = ME.professor;
+      $('fPurpose').value = '';
+      $('timeError').classList.add('hidden');
       openModal('bookingModal');
     }
 
-    // 開始時間改了之後，若結束時間不晚於開始時間，自動往後調
+    // 修改既有預約（設備不可改）
+    function openEdit() {
+      const d = current.dataset;
+      closeModal('detailModal');
+      $('bookingForm').action = '/update-booking';
+      $('bookingTitle').innerText = '修改預約';
+      $('bookingSubmit').innerText = '儲存修改';
+      $('fBookingId').disabled = false; $('fBookingId').value = d.id;
+      $('fEquipment').value = d.eq; $('fEquipment').disabled = true;
+      $('fDate').value = d.date;
+      setTimes(toMin(d.start), toMin(d.end));
+      $('fName').value = d.name;
+      $('fProfessor').value = d.professor;
+      $('fPurpose').value = d.purpose;
+      $('timeError').classList.add('hidden');
+      openModal('bookingModal');
+    }
+
     function syncEnd() {
-      const s = toMin(document.getElementById('modalStart').value);
-      const endSel = document.getElementById('modalEnd');
-      if (toMin(endSel.value) <= s) endSel.value = fmt(Math.min(s + 120, DAY_END));
+      const s = toMin($('fStart').value);
+      if (toMin($('fEnd').value) <= s) $('fEnd').value = fmt(Math.min(s + 120, DAY_END));
     }
 
     function checkTimes() {
-      const ok = toMin(document.getElementById('modalEnd').value) > toMin(document.getElementById('modalStart').value);
-      document.getElementById('timeError').classList.toggle('hidden', ok);
+      const ok = toMin($('fEnd').value) > toMin($('fStart').value);
+      $('timeError').classList.toggle('hidden', ok);
       return ok;
     }
 
     function openDetail(el) {
-      document.getElementById('dTime').innerText = el.dataset.time;
-      document.getElementById('dName').innerText = el.dataset.name;
-      document.getElementById('dProf').innerText = el.dataset.professor ? el.dataset.professor + ' 老師' : '（未填寫）';
-      document.getElementById('dPurpose').innerText = el.dataset.purpose;
-      document.getElementById('dId').value = el.dataset.id;
-      document.getElementById('cancelForm').classList.toggle('hidden', el.dataset.cancel !== '1');
+      current = el;
+      const d = el.dataset;
+      $('dEquip').innerText = d.eqName;
+      $('dSwatch').style.background = d.bg; $('dSwatch').style.border = '1px solid ' + d.border;
+      $('dTime').innerText = d.date + ' ' + d.start + '–' + d.end;
+      $('dName').innerText = d.name;
+      $('dProf').innerText = d.professor ? d.professor + ' 老師' : '（未填寫）';
+      $('dPurpose').innerText = d.purpose || '實驗預約';
+      $('dId').value = d.id;
+      const can = d.manage === '1';
+      $('cancelForm').classList.toggle('hidden', !can);
+      $('editBtn').classList.toggle('hidden', !can);
       openModal('detailModal');
     }
   </script>

@@ -320,21 +320,30 @@ class SheetsDB:
                 self._rewrite("equipments", keep, _last_row(t["equipments"]))
             self.invalidate()
 
+    @staticmethod
+    def _has_conflict(rows: List[dict], equipment_id: int, start_dt: datetime, end_dt: datetime,
+                      exclude_id: Optional[int] = None) -> bool:
+        for r in rows:
+            if _int(r["equipment_id"]) != equipment_id or (r["status"] or "CONFIRMED") != "CONFIRMED":
+                continue
+            if exclude_id is not None and _int(r["id"]) == exclude_id:
+                continue
+            try:
+                s = datetime.strptime(r["start_time"], DT_FMT)
+                e = datetime.strptime(r["end_time"], DT_FMT)
+            except ValueError:
+                continue
+            if s < end_dt and e > start_dt:
+                return True
+        return False
+
     def create_booking(self, equipment_id: int, user_id: int, booker_name: str,
                        start_dt: datetime, end_dt: datetime, purpose: str, professor: str = "") -> bool:
         """成功回傳 True；時段衝突回傳 False。檢查與寫入在同一把鎖內完成。"""
         with self.lock:
             t = self._fresh()
-            for r in t["bookings"]:
-                if _int(r["equipment_id"]) != equipment_id or (r["status"] or "CONFIRMED") != "CONFIRMED":
-                    continue
-                try:
-                    s = datetime.strptime(r["start_time"], DT_FMT)
-                    e = datetime.strptime(r["end_time"], DT_FMT)
-                except ValueError:
-                    continue
-                if s < end_dt and e > start_dt:
-                    return False
+            if self._has_conflict(t["bookings"], equipment_id, start_dt, end_dt):
+                return False
             self._append("bookings", {
                 "id": self._next_id(t["bookings"]), "equipment_id": equipment_id, "user_id": user_id,
                 "booker_name": booker_name.strip(), "start_time": start_dt.strftime(DT_FMT),
@@ -343,6 +352,23 @@ class SheetsDB:
             })
             self.invalidate()
             return True
+
+    def update_booking(self, booking_id: int, start_dt: datetime, end_dt: datetime,
+                       booker_name: str, purpose: str, professor: str) -> str:
+        """修改預約。回傳 "ok"、"conflict"（與其他預約重疊）或 "missing"（不存在或已取消）。"""
+        with self.lock:
+            t = self._fresh()
+            row = next((r for r in t["bookings"] if _int(r["id"]) == booking_id), None)
+            if not row or (row["status"] or "CONFIRMED") != "CONFIRMED":
+                return "missing"
+            if self._has_conflict(t["bookings"], _int(row["equipment_id"]), start_dt, end_dt, exclude_id=booking_id):
+                return "conflict"
+            self._update_row("bookings", row, {
+                "start_time": start_dt.strftime(DT_FMT), "end_time": end_dt.strftime(DT_FMT),
+                "booker_name": booker_name.strip(), "purpose": purpose.strip(), "professor": professor.strip(),
+            })
+            self.invalidate()
+            return "ok"
 
     def cancel_booking(self, booking_id: int):
         with self.lock:

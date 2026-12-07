@@ -3,7 +3,7 @@ import secrets
 import hashlib
 import hmac
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, date, timedelta, timezone
 from typing import Optional
 from fastapi import FastAPI, Depends, HTTPException, Form, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -204,6 +204,7 @@ DAY_START = "08:00"   # 週曆與可預約的最早時間
 DAY_END = "22:00"     # 週曆與可預約的最晚時間
 STEP_MINUTES = 30     # 時間選單的間隔（分鐘）
 SLOT_PX = 24          # 週曆上每一格（STEP_MINUTES）的高度
+MONTH_CELL_MAX = 4    # 月曆每格最多顯示幾筆，其餘顯示「還有 N 筆」
 
 def _to_min(hhmm: str) -> int:
     h, m = hhmm.split(":")
@@ -214,42 +215,135 @@ def _fmt_min(total: int) -> str:
 
 DAY_START_MIN, DAY_END_MIN = _to_min(DAY_START), _to_min(DAY_END)
 TIME_OPTIONS = [_fmt_min(t) for t in range(DAY_START_MIN, DAY_END_MIN + 1, STEP_MINUTES)]
+WEEKDAYS = ['週一', '週二', '週三', '週四', '週五', '週六', '週日']
+
+# 每台設備的顏色：(底色, 邊框, 文字)，依設備在清單中的順序固定分配
+PALETTE = [
+    ("#dbeafe", "#3b82f6", "#1e3a8a"),  # 藍
+    ("#dcfce7", "#22c55e", "#14532d"),  # 綠
+    ("#fef3c7", "#f59e0b", "#78350f"),  # 黃
+    ("#fce7f3", "#ec4899", "#831843"),  # 粉紅
+    ("#ede9fe", "#8b5cf6", "#4c1d95"),  # 紫
+    ("#ccfbf1", "#14b8a6", "#134e4a"),  # 青
+    ("#ffedd5", "#f97316", "#7c2d12"),  # 橘
+    ("#fee2e2", "#ef4444", "#7f1d1d"),  # 紅
+    ("#e0e7ff", "#6366f1", "#312e81"),  # 靛
+    ("#f1f5f9", "#64748b", "#0f172a"),  # 灰
+]
+
+def equipment_colors(snap: Snapshot) -> dict:
+    ordered = sorted(snap.equipments, key=lambda e: e.id)
+    return {e.id: PALETTE[i % len(PALETTE)] for i, e in enumerate(ordered)}
+
+def visible_equipments(user: User, snap: Snapshot) -> list:
+    """使用者看得到、也能預約的設備：管理員全部；其他人為有操作權或負責的設備。"""
+    if user.role == "ADMIN":
+        return sorted(snap.equipments, key=lambda e: e.id)
+    return sorted(set(user.allowed_equipments) | set(user.superuser_equipments), key=lambda e: e.id)
+
+def can_manage_booking(user: User, booking) -> bool:
+    """本人、最高管理員、該設備負責人可以修改／取消預約。"""
+    if user.role == "ADMIN" or user.id == booking.user_id:
+        return True
+    return booking.equipment is not None and booking.equipment in user.superuser_equipments
+
+def _safe_back(back: str) -> str:
+    return back if back == "/calendar" or (back.startswith("/calendar?") and "//" not in back) else "/calendar"
+
+def _with_param(url: str, key: str, value: str) -> str:
+    return f"{url}{'&' if '?' in url else '?'}{key}={value}"
+
+def _parse_range(date_str: str, start_time: str, end_time: str):
+    """回傳 (開始, 結束, 錯誤訊息)。"""
+    if start_time not in TIME_OPTIONS or end_time not in TIME_OPTIONS:
+        return None, None, f"時間必須在 {DAY_START}～{DAY_END} 之間，且以 {STEP_MINUTES} 分鐘為單位"
+    try:
+        start_dt = datetime.strptime(f"{date_str} {start_time}", "%Y-%m-%d %H:%M")
+        end_dt = datetime.strptime(f"{date_str} {end_time}", "%Y-%m-%d %H:%M")
+    except ValueError:
+        return None, None, "日期格式不正確"
+    if end_dt <= start_dt:
+        return None, None, "結束時間必須晚於開始時間"
+    return start_dt, end_dt, None
+
+def _booking_item(b, user: User, colors: dict) -> dict:
+    eq = b.equipment
+    return {
+        "id": b.id,
+        "eq_id": eq.id if eq else 0,
+        "eq_name": eq.name if eq else "",
+        "color": colors.get(eq.id if eq else 0, PALETTE[-1]),
+        "date": b.start_time.strftime("%Y-%m-%d"),
+        "start": b.start_time.strftime("%H:%M"),
+        "end": b.end_time.strftime("%H:%M"),
+        "name": b.booker_name or (b.user.name if b.user else ""),
+        "professor": b.professor or (b.user.professor if b.user else ""),
+        "purpose": b.purpose or "",
+        "can_manage": can_manage_booking(user, b),
+    }
+
+def _layout_lanes(items: list):
+    """同一天時間重疊的預約左右並排：計算每筆的 left / width（百分比）。"""
+    items.sort(key=lambda x: (x["s_min"], x["e_min"]))
+    cluster, cluster_end = [], -1
+
+    def flush(group):
+        lanes = []
+        for it in group:
+            for i, lane_end in enumerate(lanes):
+                if lane_end <= it["s_min"]:
+                    lanes[i] = it["e_min"]; it["lane"] = i
+                    break
+            else:
+                lanes.append(it["e_min"]); it["lane"] = len(lanes) - 1
+        for it in group:
+            it["width"] = 100 / len(lanes)
+            it["left"] = it["lane"] * it["width"]
+
+    for it in items:
+        if cluster and it["s_min"] >= cluster_end:
+            flush(cluster); cluster = []
+        cluster.append(it)
+        cluster_end = max(cluster_end, it["e_min"]) if len(cluster) > 1 else it["e_min"]
+    if cluster:
+        flush(cluster)
 
 @app.get("/calendar", response_class=HTMLResponse)
 def calendar_view(
     request: Request,
-    equipment_id: Optional[int] = None,
+    view: str = "week",
+    equipment_id: int = 0,
     week_offset: int = 0,
+    month_offset: int = 0,
     msg: Optional[str] = None,
     error: Optional[str] = None,
     snap: Snapshot = Depends(get_snapshot),
     current_user: User = Depends(login_required)
 ):
-    # 管理員可查看全部機台；一般成員查看有操作權限或為負責人的機台
-    if current_user.role == "ADMIN":
-        equipments = list(snap.equipments)
-    else:
-        equip_set = set(current_user.allowed_equipments) | set(current_user.superuser_equipments)
-        equipments = sorted(equip_set, key=lambda e: e.id)
+    view = "month" if view == "month" else "week"
+    equipments = visible_equipments(current_user, snap)
+    colors = equipment_colors(snap)
+    selected_equipment = next((e for e in equipments if e.id == equipment_id), None)
+    shown = [selected_equipment] if selected_equipment else equipments
+    eq_param = selected_equipment.id if selected_equipment else 0
 
-    selected_equipment = None
-    if equipments:
-        if equipment_id:
-            selected_equipment = next((e for e in equipments if e.id == equipment_id), equipments[0])
-        else:
-            selected_equipment = equipments[0]
+    def url(v=view, eq=eq_param, wo=week_offset, mo=month_offset):
+        return f"/calendar?view={v}&equipment_id={eq}&week_offset={wo}&month_offset={mo}"
 
     today = datetime.now(TW_TZ).date()
-    start_of_week = today - timedelta(days=today.weekday()) + timedelta(weeks=week_offset)
-    week_dates = [start_of_week + timedelta(days=i) for i in range(7)]
+    this_monday = today - timedelta(days=today.weekday())
 
-    # 每天的預約色塊：依開始／結束時間算出在週曆上的位置與高度
-    total_px = (DAY_END_MIN - DAY_START_MIN) // STEP_MINUTES * SLOT_PX
-    day_blocks = {d.strftime("%Y-%m-%d"): [] for d in week_dates}
-    if selected_equipment:
-        for b in selected_equipment.bookings:
+    all_bookings = [b for e in shown for b in e.bookings if b.status == "CONFIRMED"]
+    ctx = {}
+
+    if view == "week":
+        start_of_week = this_monday + timedelta(weeks=week_offset)
+        week_dates = [start_of_week + timedelta(days=i) for i in range(7)]
+        total_px = (DAY_END_MIN - DAY_START_MIN) // STEP_MINUTES * SLOT_PX
+        day_blocks = {d.strftime("%Y-%m-%d"): [] for d in week_dates}
+        for b in all_bookings:
             key = b.start_time.strftime("%Y-%m-%d")
-            if b.status != "CONFIRMED" or key not in day_blocks:
+            if key not in day_blocks:
                 continue
             s_min = max(b.start_time.hour * 60 + b.start_time.minute, DAY_START_MIN)
             e_min = b.end_time.hour * 60 + b.end_time.minute
@@ -258,16 +352,52 @@ def calendar_view(
             e_min = min(e_min, DAY_END_MIN)
             if e_min <= s_min:
                 continue
-            day_blocks[key].append({
-                "b": b,
-                "top": (s_min - DAY_START_MIN) / STEP_MINUTES * SLOT_PX,
-                "height": (e_min - s_min) / STEP_MINUTES * SLOT_PX,
-                "time": f"{b.start_time:%H:%M}–{b.end_time:%H:%M}",
-                "professor": b.professor or (b.user.professor if b.user else ""),
-                "can_cancel": current_user.role == "ADMIN" or current_user.id == b.user_id,
-            })
+            it = _booking_item(b, current_user, colors)
+            it.update(s_min=s_min, e_min=e_min,
+                      top=(s_min - DAY_START_MIN) / STEP_MINUTES * SLOT_PX,
+                      height=(e_min - s_min) / STEP_MINUTES * SLOT_PX)
+            day_blocks[key].append(it)
         for blocks in day_blocks.values():
-            blocks.sort(key=lambda x: x["top"])
+            _layout_lanes(blocks)
+        ctx.update(
+            week_dates=week_dates, day_blocks=day_blocks, total_px=total_px,
+            hour_labels=[_fmt_min(t) for t in range(DAY_START_MIN, DAY_END_MIN, 60)],
+            title=f"{week_dates[0]:%Y/%m/%d} ~ {week_dates[-1]:%m/%d}",
+            prev_url=url(wo=week_offset - 1), next_url=url(wo=week_offset + 1),
+            today_url=url(wo=0) if week_offset != 0 else None,
+            default_date=(today if week_offset == 0 else week_dates[0]).strftime("%Y-%m-%d"),
+        )
+    else:
+        y, m = today.year, today.month + month_offset
+        y += (m - 1) // 12; m = (m - 1) % 12 + 1
+        first = date(y, m, 1)
+        nxt = date(y + (m == 12), m % 12 + 1, 1)
+        grid_start = first - timedelta(days=first.weekday())
+        grid_end = (nxt - timedelta(days=1))
+        grid_end += timedelta(days=6 - grid_end.weekday())
+        by_day = {}
+        for b in sorted(all_bookings, key=lambda x: (x.start_time, x.equipment_id)):
+            d = b.start_time.date()
+            if grid_start <= d <= grid_end:
+                by_day.setdefault(d.strftime("%Y-%m-%d"), []).append(_booking_item(b, current_user, colors))
+        weeks, d = [], grid_start
+        while d <= grid_end:
+            row = []
+            for _ in range(7):
+                items = by_day.get(d.strftime("%Y-%m-%d"), [])
+                row.append({
+                    "date": d, "date_str": d.strftime("%Y-%m-%d"), "in_month": d.month == m,
+                    "bookings": items[:MONTH_CELL_MAX], "more": max(0, len(items) - MONTH_CELL_MAX),
+                    "week_url": url(v="week", wo=(d - timedelta(days=d.weekday()) - this_monday).days // 7),
+                })
+                d += timedelta(days=1)
+            weeks.append(row)
+        ctx.update(
+            weeks=weeks, title=f"{y} 年 {m} 月",
+            prev_url=url(mo=month_offset - 1), next_url=url(mo=month_offset + 1),
+            today_url=url(mo=0) if month_offset != 0 else None,
+            default_date=(today if month_offset == 0 else first).strftime("%Y-%m-%d"),
+        )
 
     is_superuser_for_any = (current_user.role == "ADMIN") or (len(current_user.superuser_equipments) > 0)
 
@@ -276,22 +406,24 @@ def calendar_view(
         name="calendar.html",
         context={
             "current_user": current_user,
+            "view": view,
             "equipments": equipments,
             "selected_equipment": selected_equipment,
-            "week_dates": week_dates,
+            "legend": [(e, colors[e.id]) for e in shown],
             "today": today,
-            "day_blocks": day_blocks,
+            "weekdays": WEEKDAYS,
+            "back": url(),
+            "week_url": url(v="week"), "month_url": url(v="month"),
+            "equipment_url_base": f"/calendar?view={view}&week_offset={week_offset}&month_offset={month_offset}&equipment_id=",
             "time_options": TIME_OPTIONS,
-            "hour_labels": [_fmt_min(t) for t in range(DAY_START_MIN, DAY_END_MIN, 60)],
             "slot_px": SLOT_PX,
             "step_minutes": STEP_MINUTES,
             "day_start_min": DAY_START_MIN,
             "day_end_min": DAY_END_MIN,
-            "total_px": total_px,
-            "week_offset": week_offset,
             "is_superuser_for_any": is_superuser_for_any,
             "msg": msg,
-            "error": error
+            "error": error,
+            **ctx,
         }
     )
 
@@ -304,54 +436,83 @@ def make_booking(
     user_name: str = Form(...),
     purpose: str = Form(""),
     professor: str = Form(""),
-    week_offset: int = Form(0),
+    back: str = Form("/calendar"),
     store: SheetsDB = Depends(get_store),
     snap: Snapshot = Depends(get_snapshot),
     current_user: User = Depends(login_required)
 ):
-    back = f"/calendar?equipment_id={equipment_id}&week_offset={week_offset}"
+    back = _safe_back(back)
     equip = snap.equipment_by_id.get(equipment_id)
     if not equip:
         raise HTTPException(status_code=404, detail="設備不存在")
-    has_perm = (current_user.role == "ADMIN") or (equip in current_user.allowed_equipments) or (equip in current_user.superuser_equipments)
-    if not has_perm:
+    if equip not in visible_equipments(current_user, snap):
         raise HTTPException(status_code=403, detail="您沒有操作此設備的權限")
 
-    if start_time not in TIME_OPTIONS or end_time not in TIME_OPTIONS:
-        return RedirectResponse(url=f"{back}&error=時間必須在 {DAY_START}～{DAY_END} 之間，且以 {STEP_MINUTES} 分鐘為單位", status_code=303)
-    try:
-        start_dt = datetime.strptime(f"{date_str} {start_time}", "%Y-%m-%d %H:%M")
-        end_dt = datetime.strptime(f"{date_str} {end_time}", "%Y-%m-%d %H:%M")
-    except ValueError:
-        return RedirectResponse(url=f"{back}&error=日期格式不正確", status_code=303)
-    if end_dt <= start_dt:
-        return RedirectResponse(url=f"{back}&error=結束時間必須晚於開始時間", status_code=303)
+    start_dt, end_dt, err = _parse_range(date_str, start_time, end_time)
+    if err:
+        return RedirectResponse(url=_with_param(back, "error", err), status_code=303)
 
     professor = professor.strip() or current_user.professor
     if not professor:
-        return RedirectResponse(url=f"{back}&error=請填寫指導教授", status_code=303)
+        return RedirectResponse(url=_with_param(back, "error", "請填寫指導教授"), status_code=303)
     ok = store.create_booking(equipment_id, current_user.id, user_name, start_dt, end_dt, purpose, professor)
     if not ok:
-        return RedirectResponse(url=f"{back}&error={date_str} {start_time}～{end_time} 與其他預約時間重疊", status_code=303)
-    return RedirectResponse(url=f"{back}&msg=預約成功！", status_code=303)
+        return RedirectResponse(url=_with_param(back, "error", f"{equip.name} 在 {date_str} {start_time}～{end_time} 與其他預約時間重疊"), status_code=303)
+    return RedirectResponse(url=_with_param(back, "msg", f"已預約 {equip.name}：{date_str} {start_time}～{end_time}"), status_code=303)
 
-# 嚴格取消：僅本人與管理員可取消
-@app.post("/cancel-booking")
-def cancel_booking(
+# 修改預約：本人、最高管理員、該設備負責人
+@app.post("/update-booking")
+def update_booking(
     booking_id: int = Form(...),
-    equipment_id: int = Form(...),
-    week_offset: int = Form(0),
+    date_str: str = Form(...),
+    start_time: str = Form(...),
+    end_time: str = Form(...),
+    user_name: str = Form(...),
+    purpose: str = Form(""),
+    professor: str = Form(""),
+    back: str = Form("/calendar"),
     store: SheetsDB = Depends(get_store),
     snap: Snapshot = Depends(get_snapshot),
     current_user: User = Depends(login_required)
 ):
+    back = _safe_back(back)
+    b = next((x for x in snap.bookings if x.id == booking_id), None)
+    if not b or b.status != "CONFIRMED":
+        return RedirectResponse(url=_with_param(back, "error", "預約不存在或已取消"), status_code=303)
+    if not can_manage_booking(current_user, b):
+        return RedirectResponse(url=_with_param(back, "error", "權限不足！只有本人、設備負責人或管理員可修改"), status_code=303)
+
+    start_dt, end_dt, err = _parse_range(date_str, start_time, end_time)
+    if err:
+        return RedirectResponse(url=_with_param(back, "error", err), status_code=303)
+    professor = professor.strip() or b.professor
+    if not professor:
+        return RedirectResponse(url=_with_param(back, "error", "請填寫指導教授"), status_code=303)
+
+    result = store.update_booking(booking_id, start_dt, end_dt, user_name or b.booker_name, purpose, professor)
+    if result == "conflict":
+        return RedirectResponse(url=_with_param(back, "error", f"{date_str} {start_time}～{end_time} 與其他預約時間重疊，未修改"), status_code=303)
+    if result == "missing":
+        return RedirectResponse(url=_with_param(back, "error", "預約不存在或已取消"), status_code=303)
+    return RedirectResponse(url=_with_param(back, "msg", "預約已更新！"), status_code=303)
+
+# 取消預約：本人、最高管理員、該設備負責人
+@app.post("/cancel-booking")
+def cancel_booking(
+    booking_id: int = Form(...),
+    back: str = Form("/calendar"),
+    store: SheetsDB = Depends(get_store),
+    snap: Snapshot = Depends(get_snapshot),
+    current_user: User = Depends(login_required)
+):
+    back = _safe_back(back)
     b = next((x for x in snap.bookings if x.id == booking_id), None)
     if not b:
         raise HTTPException(status_code=404, detail="預約不存在")
-    if current_user.role != "ADMIN" and b.user_id != current_user.id:
-        return RedirectResponse(url=f"/calendar?equipment_id={equipment_id}&week_offset={week_offset}&error=權限不足！只有本人或管理員可取消", status_code=303)
+    if not can_manage_booking(current_user, b):
+        return RedirectResponse(url=_with_param(back, "error", "權限不足！只有本人、設備負責人或管理員可取消"), status_code=303)
     store.cancel_booking(booking_id)
-    return RedirectResponse(url=f"/calendar?equipment_id={equipment_id}&week_offset={week_offset}&msg=已成功取消預約", status_code=303)
+    return RedirectResponse(url=_with_param(back, "msg", "已成功取消預約"), status_code=303)
 
 # ================= 後台路由 =================
 @app.get("/admin", response_class=HTMLResponse)
