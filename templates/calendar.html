@@ -125,8 +125,8 @@
     {% if view == 'week' %}
     <!-- ======== 週檢視 ======== -->
     <div class="bg-white rounded-xl shadow-sm border overflow-x-auto">
-      <div class="min-w-[900px]" id="weekScroll" style="max-height: 75vh; overflow-y: auto;">
-        <div class="grid border-b bg-slate-100 sticky top-0 z-20" style="grid-template-columns: 64px repeat(7, minmax(0, 1fr));">
+      <div class="min-w-[900px]">
+        <div class="grid border-b bg-slate-100" style="grid-template-columns: 64px repeat(7, minmax(0, 1fr));">
           <div class="p-3 text-slate-600 font-semibold text-center text-sm border-r">時間</div>
           {% for d in week_dates %}
           {% if d == today %}
@@ -146,20 +146,20 @@
         </div>
 
         <div class="grid" style="grid-template-columns: 64px repeat(7, minmax(0, 1fr));">
-          <div class="relative border-r bg-slate-50" style="height: {{ total_px }}px;">
-            {% for h in hour_labels %}
-            {% if not loop.first %}
-            <div class="absolute right-2 text-[11px] text-slate-500 -translate-y-1/2" style="top: {{ loop.index0 * slot_px * (60 // step_minutes) }}px;">{{ h }}</div>
-            {% endif %}
+          <!-- 左側時段：一格兩小時 -->
+          <div class="border-r bg-slate-50">
+            {% for r in row_labels %}
+            <div class="flex flex-col items-center justify-center text-[11px] leading-tight text-slate-500 font-medium {% if not loop.last %}border-b border-slate-200{% endif %}" style="height: {{ row_px }}px;">
+              <span>{{ r[0] }}</span><span class="text-slate-300">~</span><span>{{ r[1] }}</span>
+            </div>
             {% endfor %}
-            <div class="absolute right-2 top-1 text-[11px] text-slate-500">{{ hour_labels[0] }}</div>
           </div>
 
           {% for d in week_dates %}
           {% set date_str = d.strftime('%Y-%m-%d') %}
           <div class="relative border-r cursor-pointer {% if d == today %}bg-blue-50{% endif %}"
                style="height: {{ total_px }}px;
-                      background-image: repeating-linear-gradient(to bottom, transparent 0, transparent {{ slot_px * (60 // step_minutes) - 1 }}px, #e2e8f0 {{ slot_px * (60 // step_minutes) - 1 }}px, #e2e8f0 {{ slot_px * (60 // step_minutes) }}px);"
+                      background-image: repeating-linear-gradient(to bottom, transparent 0, transparent {{ row_px - 1 }}px, #e2e8f0 {{ row_px - 1 }}px, #e2e8f0 {{ row_px }}px);"
                onclick="clickDay(event, '{{ date_str }}')">
             {% if peak_band %}
             <div class="absolute left-0 right-0 pointer-events-none" style="top: {{ peak_band.top }}px; height: {{ peak_band.height }}px; background: rgba(251, 191, 36, 0.10); border-top: 1px dashed #fbbf24; border-bottom: 1px dashed #fbbf24;"></div>
@@ -362,13 +362,6 @@
     const ME = { name: {{ current_user.name | tojson }}, professor: {{ (current_user.professor or '') | tojson }} };
     const DEFAULT_EQ = {{ (selected_equipment.id if selected_equipment else (equipments[0].id if equipments else 0)) | tojson }};
     let current = null;  // 目前在詳細資訊視窗中的預約
-    // 週曆打開時捲到早上（24 小時太長）
-    function scrollWeek() {
-      const box = document.getElementById('weekScroll');
-      if (box && box.scrollTop === 0) box.scrollTop = {{ scroll_to_px | default(0) }};
-    }
-    scrollWeek();
-    window.addEventListener('load', scrollWeek);
     let editing = null;  // 修改中的預約（用來把它原本佔的時數加回來）
     const RULES = {{ rules_js | tojson }};
     const TODAY = {{ today_str | tojson }};

@@ -207,8 +207,9 @@ def logout():
 DAY_START = "00:00"   # 週曆與可預約的最早時間
 DAY_END = "24:00"     # 週曆與可預約的最晚時間（24:00 = 隔天 00:00）
 STEP_MINUTES = 30     # 時間選單的間隔（分鐘）
-SLOT_PX = 20          # 週曆上每一格（STEP_MINUTES）的高度
-SCROLL_TO = "07:00"   # 週曆打開時捲到的時間
+ROW_MINUTES = 120     # 週曆上一列代表幾分鐘（120 = 一格兩小時，共 12 格）
+ROW_PX = 64           # 週曆上一列的高度（px）
+SLOT_PX = ROW_PX * STEP_MINUTES / ROW_MINUTES   # 每 STEP_MINUTES 的高度
 MONTH_CELL_MAX = 4    # 月曆每格最多顯示幾筆，其餘顯示「還有 N 筆」
 
 def _to_min(hhmm: str) -> int:
@@ -402,7 +403,7 @@ def calendar_view(
     if view == "week":
         start_of_week = this_monday + timedelta(weeks=week_offset)
         week_dates = [start_of_week + timedelta(days=i) for i in range(7)]
-        total_px = (DAY_END_MIN - DAY_START_MIN) // STEP_MINUTES * SLOT_PX
+        total_px = (DAY_END_MIN - DAY_START_MIN) / ROW_MINUTES * ROW_PX
         day_blocks = {d.strftime("%Y-%m-%d"): [] for d in week_dates}
         for b in all_bookings:
             key = b.start_time.strftime("%Y-%m-%d")
@@ -433,7 +434,9 @@ def calendar_view(
         ctx.update(
             peak_band=peak_band,
             week_dates=week_dates, day_blocks=day_blocks, total_px=total_px,
-            hour_labels=[_fmt_min(t) for t in range(DAY_START_MIN, DAY_END_MIN, 60)],
+            row_labels=[(_fmt_min(t), _fmt_min(min(t + ROW_MINUTES, DAY_END_MIN)))
+                        for t in range(DAY_START_MIN, DAY_END_MIN, ROW_MINUTES)],
+            row_px=ROW_PX,
             title=f"{week_dates[0]:%Y/%m/%d} ~ {week_dates[-1]:%m/%d}",
             prev_url=url(wo=week_offset - 1), next_url=url(wo=week_offset + 1),
             today_url=url(wo=0) if week_offset != 0 else None,
@@ -494,7 +497,6 @@ def calendar_view(
             "equipment_url_base": f"/calendar?view={view}&week_offset={week_offset}&month_offset={month_offset}&equipment_id=",
             "time_options": TIME_OPTIONS,
             "slot_px": SLOT_PX,
-            "scroll_to_px": max(0, (_to_min(SCROLL_TO) - DAY_START_MIN) // STEP_MINUTES * SLOT_PX),
             "step_minutes": STEP_MINUTES,
             "day_start_min": DAY_START_MIN,
             "day_end_min": DAY_END_MIN,
