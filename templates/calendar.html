@@ -76,10 +76,19 @@
           <tr class="bg-slate-100 border-b">
             <th class="p-3 text-slate-600 font-semibold text-center w-28 border-r">時段</th>
             {% for d in week_dates %}
+            {% if d == today %}
+            <th class="p-3 text-center border-r font-semibold text-blue-700 bg-blue-100 border-t-4 border-t-blue-500">
+              <div>{{ ['週一', '週二', '週三', '週四', '週五', '週六', '週日'][d.weekday()] }}
+                <span class="ml-1 bg-blue-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full align-middle">今天</span>
+              </div>
+              <div class="text-xs text-blue-500 font-semibold">{{ d.strftime('%m/%d') }}</div>
+            </th>
+            {% else %}
             <th class="p-3 text-center border-r font-semibold text-slate-700">
               <div>{{ ['週一', '週二', '週三', '週四', '週五', '週六', '週日'][d.weekday()] }}</div>
               <div class="text-xs text-slate-400 font-normal">{{ d.strftime('%m/%d') }}</div>
             </th>
+            {% endif %}
             {% endfor %}
           </tr>
         </thead>
@@ -94,7 +103,7 @@
             {% for d in week_dates %}
             {% set date_str = d.strftime('%Y-%m-%d') %}
             {% set booking = bookings_map.get((date_str, slot[0])) %}
-            <td class="p-2 border-r text-center align-middle h-20 min-w-[130px]">
+            <td class="p-2 border-r text-center align-middle h-20 min-w-[130px] {% if d == today %}bg-blue-50/70{% endif %}">
               {% if booking %}
                 <div class="bg-rose-50 border border-rose-200 p-2 rounded-lg text-xs text-left h-full flex flex-col justify-between shadow-sm">
                   <div>

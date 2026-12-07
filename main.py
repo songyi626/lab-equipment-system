@@ -22,6 +22,8 @@ SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_urlsafe(48)
 if not os.environ.get("SECRET_KEY"):
     logger.warning("未設定 SECRET_KEY，已臨時產生；伺服器重啟後所有人需重新登入。")
 ALGORITHM = "HS256"
+# 伺服器（Render）使用 UTC，週曆的「今天」改用台灣時間計算
+TW_TZ = timezone(timedelta(hours=8))
 COOKIE_NAME = "lab_token"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -213,7 +215,7 @@ def calendar_view(
         else:
             selected_equipment = equipments[0]
 
-    today = date.today()
+    today = datetime.now(TW_TZ).date()
     start_of_week = today - timedelta(days=today.weekday()) + timedelta(weeks=week_offset)
     week_dates = [start_of_week + timedelta(days=i) for i in range(7)]
 
@@ -236,6 +238,7 @@ def calendar_view(
             "equipments": equipments,
             "selected_equipment": selected_equipment,
             "week_dates": week_dates,
+            "today": today,
             "slots": SLOTS,
             "bookings_map": bookings_map,
             "week_offset": week_offset,
