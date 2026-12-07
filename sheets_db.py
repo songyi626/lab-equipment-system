@@ -20,10 +20,10 @@ from typing import Dict, List, Optional
 DT_FMT = "%Y-%m-%d %H:%M"
 
 SCHEMA: Dict[str, List[str]] = {
-    "users": ["id", "email", "name", "hashed_password", "role", "is_active"],
+    "users": ["id", "email", "name", "hashed_password", "role", "is_active", "professor"],
     "equipments": ["id", "name", "location"],
     "bookings": ["id", "equipment_id", "user_id", "booker_name",
-                 "start_time", "end_time", "purpose", "status"],
+                 "start_time", "end_time", "purpose", "status", "professor"],
     "user_equipment_permissions": ["user_id", "equipment_id"],
     "user_equipment_superusers": ["user_id", "equipment_id"],
 }
@@ -47,6 +47,7 @@ class User(_IdEq):
     hashed_password: str
     role: str = "USER"
     is_active: bool = True
+    professor: str = ""
     allowed_equipments: list = field(default_factory=list)
     superuser_equipments: list = field(default_factory=list)
     bookings: list = field(default_factory=list)
@@ -72,6 +73,7 @@ class Booking(_IdEq):
     end_time: datetime
     purpose: str = ""
     status: str = "CONFIRMED"
+    professor: str = ""
     equipment: Optional[Equipment] = None
     user: Optional[User] = None
 
@@ -88,6 +90,7 @@ class Snapshot:
                 id=_int(r["id"]), email=r["email"], name=r["name"],
                 hashed_password=r["hashed_password"], role=r["role"] or "USER",
                 is_active=str(r["is_active"]).upper() != "FALSE",
+                professor=r.get("professor", ""),
             ))
         for r in tables["equipments"]:
             self.equipments.append(Equipment(id=_int(r["id"]), name=r["name"], location=r["location"]))
@@ -115,6 +118,7 @@ class Snapshot:
                     start_time=datetime.strptime(r["start_time"], DT_FMT),
                     end_time=datetime.strptime(r["end_time"], DT_FMT),
                     purpose=r["purpose"], status=r["status"] or "CONFIRMED",
+                    professor=r.get("professor", ""),
                 )
             except (ValueError, KeyError):
                 continue  # 有人手動在試算表打錯格式時，略過該列而不是讓整個網站壞掉
@@ -180,8 +184,16 @@ class SheetsDB:
             self._ws[name] = ws
         tables_raw = self._batch_get()
         for name, header in SCHEMA.items():
-            if not tables_raw[name] or not any(tables_raw[name][0]):
-                self._ws[name].update(range_name="A1", values=[header], value_input_option="RAW")
+            ws = self._ws[name]
+            current = [str(v).strip() for v in tables_raw[name][0]] if tables_raw[name] else []
+            if current == header:
+                continue
+            if any(current) and current != header[:len(current)]:
+                raise RuntimeError(f"分頁「{name}」第一列的欄位名稱被改動過，應為：{header}")
+            # 空白分頁寫入標題；舊版分頁則在最後補上新欄位（例如 professor）
+            if getattr(ws, "col_count", len(header)) < len(header):
+                ws.resize(cols=len(header))
+            ws.update(range_name="A1", values=[header], value_input_option="RAW")
         self.invalidate()
 
     # ---------- 讀取 ----------
@@ -257,7 +269,8 @@ class SheetsDB:
         return max((_int(r["id"]) for r in rows), default=0) + 1
 
     # ---------- 高階操作 ----------
-    def create_user(self, email: str, name: str, hashed_password: str, role: str = "USER") -> bool:
+    def create_user(self, email: str, name: str, hashed_password: str, role: str = "USER",
+                    professor: str = "") -> bool:
         email = email.strip().lower()
         with self.lock:
             t = self._fresh()
@@ -266,6 +279,7 @@ class SheetsDB:
             self._append("users", {
                 "id": self._next_id(t["users"]), "email": email, "name": name.strip(),
                 "hashed_password": hashed_password, "role": role, "is_active": "TRUE",
+                "professor": professor.strip(),
             })
             self.invalidate()
             return True
@@ -299,7 +313,7 @@ class SheetsDB:
             self.invalidate()
 
     def create_booking(self, equipment_id: int, user_id: int, booker_name: str,
-                       start_dt: datetime, end_dt: datetime, purpose: str) -> bool:
+                       start_dt: datetime, end_dt: datetime, purpose: str, professor: str = "") -> bool:
         """成功回傳 True；時段衝突回傳 False。檢查與寫入在同一把鎖內完成。"""
         with self.lock:
             t = self._fresh()
@@ -317,6 +331,7 @@ class SheetsDB:
                 "id": self._next_id(t["bookings"]), "equipment_id": equipment_id, "user_id": user_id,
                 "booker_name": booker_name.strip(), "start_time": start_dt.strftime(DT_FMT),
                 "end_time": end_dt.strftime(DT_FMT), "purpose": purpose.strip(), "status": "CONFIRMED",
+                "professor": professor.strip(),
             })
             self.invalidate()
             return True

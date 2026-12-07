@@ -3,7 +3,7 @@ import secrets
 import hashlib
 import hmac
 import logging
-from datetime import datetime, timedelta, date, time, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import FastAPI, Depends, HTTPException, Form, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -22,6 +22,8 @@ SECRET_KEY = os.environ.get("SECRET_KEY") or secrets.token_urlsafe(48)
 if not os.environ.get("SECRET_KEY"):
     logger.warning("未設定 SECRET_KEY，已臨時產生；伺服器重啟後所有人需重新登入。")
 ALGORITHM = "HS256"
+# 伺服器（Render）使用 UTC，「今天」一律用台灣時間計算
+TW_TZ = timezone(timedelta(hours=8))
 COOKIE_NAME = "lab_token"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -149,9 +151,12 @@ def register_post(
     name: str = Form(...),
     email: str = Form(...),
     password: str = Form(...),
+    professor: str = Form(...),
     store: SheetsDB = Depends(get_store)
 ):
-    ok = store.create_user(email, name, hash_password(password), role="USER")
+    if not name.strip() or not professor.strip():
+        return RedirectResponse(url="/login?error=請填寫姓名與指導教授", status_code=303)
+    ok = store.create_user(email, name, hash_password(password), role="USER", professor=professor)
     if not ok:
         return RedirectResponse(url="/login?error=此 Email 已註冊過，請直接登入", status_code=303)
     return RedirectResponse(url="/login?msg=註冊成功，請登入！", status_code=303)
@@ -179,15 +184,21 @@ def logout():
     res.delete_cookie(COOKIE_NAME)
     return res
 
-SLOTS = [
-    ("08:00", "10:00"),
-    ("10:00", "12:00"),
-    ("12:00", "14:00"),
-    ("14:00", "16:00"),
-    ("16:00", "18:00"),
-    ("18:00", "20:00"),
-    ("20:00", "22:00")
-]
+# ================= 預約時間設定 =================
+DAY_START = "08:00"   # 週曆與可預約的最早時間
+DAY_END = "22:00"     # 週曆與可預約的最晚時間
+STEP_MINUTES = 30     # 時間選單的間隔（分鐘）
+SLOT_PX = 24          # 週曆上每一格（STEP_MINUTES）的高度
+
+def _to_min(hhmm: str) -> int:
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+def _fmt_min(total: int) -> str:
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+DAY_START_MIN, DAY_END_MIN = _to_min(DAY_START), _to_min(DAY_END)
+TIME_OPTIONS = [_fmt_min(t) for t in range(DAY_START_MIN, DAY_END_MIN + 1, STEP_MINUTES)]
 
 @app.get("/calendar", response_class=HTMLResponse)
 def calendar_view(
@@ -213,18 +224,35 @@ def calendar_view(
         else:
             selected_equipment = equipments[0]
 
-    today = date.today()
+    today = datetime.now(TW_TZ).date()
     start_of_week = today - timedelta(days=today.weekday()) + timedelta(weeks=week_offset)
     week_dates = [start_of_week + timedelta(days=i) for i in range(7)]
 
-    bookings_map = {}
+    # 每天的預約色塊：依開始／結束時間算出在週曆上的位置與高度
+    total_px = (DAY_END_MIN - DAY_START_MIN) // STEP_MINUTES * SLOT_PX
+    day_blocks = {d.strftime("%Y-%m-%d"): [] for d in week_dates}
     if selected_equipment:
-        w_start_dt = datetime.combine(week_dates[0], time(0, 0))
-        w_end_dt = datetime.combine(week_dates[-1], time(23, 59))
         for b in selected_equipment.bookings:
-            if b.status == "CONFIRMED" and b.start_time >= w_start_dt and b.end_time <= w_end_dt:
-                key = (b.start_time.strftime("%Y-%m-%d"), b.start_time.strftime("%H:%M"))
-                bookings_map[key] = b
+            key = b.start_time.strftime("%Y-%m-%d")
+            if b.status != "CONFIRMED" or key not in day_blocks:
+                continue
+            s_min = max(b.start_time.hour * 60 + b.start_time.minute, DAY_START_MIN)
+            e_min = b.end_time.hour * 60 + b.end_time.minute
+            if b.end_time.date() > b.start_time.date():
+                e_min = DAY_END_MIN
+            e_min = min(e_min, DAY_END_MIN)
+            if e_min <= s_min:
+                continue
+            day_blocks[key].append({
+                "b": b,
+                "top": (s_min - DAY_START_MIN) / STEP_MINUTES * SLOT_PX,
+                "height": (e_min - s_min) / STEP_MINUTES * SLOT_PX,
+                "time": f"{b.start_time:%H:%M}–{b.end_time:%H:%M}",
+                "professor": b.professor or (b.user.professor if b.user else ""),
+                "can_cancel": current_user.role == "ADMIN" or current_user.id == b.user_id,
+            })
+        for blocks in day_blocks.values():
+            blocks.sort(key=lambda x: x["top"])
 
     is_superuser_for_any = (current_user.role == "ADMIN") or (len(current_user.superuser_equipments) > 0)
 
@@ -236,8 +264,15 @@ def calendar_view(
             "equipments": equipments,
             "selected_equipment": selected_equipment,
             "week_dates": week_dates,
-            "slots": SLOTS,
-            "bookings_map": bookings_map,
+            "today": today,
+            "day_blocks": day_blocks,
+            "time_options": TIME_OPTIONS,
+            "hour_labels": [_fmt_min(t) for t in range(DAY_START_MIN, DAY_END_MIN, 60)],
+            "slot_px": SLOT_PX,
+            "step_minutes": STEP_MINUTES,
+            "day_start_min": DAY_START_MIN,
+            "day_end_min": DAY_END_MIN,
+            "total_px": total_px,
             "week_offset": week_offset,
             "is_superuser_for_any": is_superuser_for_any,
             "msg": msg,
@@ -249,34 +284,41 @@ def calendar_view(
 def make_booking(
     equipment_id: int = Form(...),
     date_str: str = Form(...),
-    slot_idx: int = Form(...),
+    start_time: str = Form(...),
+    end_time: str = Form(...),
     user_name: str = Form(...),
     purpose: str = Form(""),
+    professor: str = Form(""),
     week_offset: int = Form(0),
     store: SheetsDB = Depends(get_store),
     snap: Snapshot = Depends(get_snapshot),
     current_user: User = Depends(login_required)
 ):
+    back = f"/calendar?equipment_id={equipment_id}&week_offset={week_offset}"
     equip = snap.equipment_by_id.get(equipment_id)
     if not equip:
         raise HTTPException(status_code=404, detail="設備不存在")
     has_perm = (current_user.role == "ADMIN") or (equip in current_user.allowed_equipments) or (equip in current_user.superuser_equipments)
     if not has_perm:
         raise HTTPException(status_code=403, detail="您沒有操作此設備的權限")
-    if not (0 <= slot_idx < len(SLOTS)):
-        raise HTTPException(status_code=400, detail="時段不正確")
 
-    start_str, end_str = SLOTS[slot_idx]
+    if start_time not in TIME_OPTIONS or end_time not in TIME_OPTIONS:
+        return RedirectResponse(url=f"{back}&error=時間必須在 {DAY_START}～{DAY_END} 之間，且以 {STEP_MINUTES} 分鐘為單位", status_code=303)
     try:
-        start_dt = datetime.strptime(f"{date_str} {start_str}", "%Y-%m-%d %H:%M")
-        end_dt = datetime.strptime(f"{date_str} {end_str}", "%Y-%m-%d %H:%M")
+        start_dt = datetime.strptime(f"{date_str} {start_time}", "%Y-%m-%d %H:%M")
+        end_dt = datetime.strptime(f"{date_str} {end_time}", "%Y-%m-%d %H:%M")
     except ValueError:
-        raise HTTPException(status_code=400, detail="日期格式不正確")
+        return RedirectResponse(url=f"{back}&error=日期格式不正確", status_code=303)
+    if end_dt <= start_dt:
+        return RedirectResponse(url=f"{back}&error=結束時間必須晚於開始時間", status_code=303)
 
-    ok = store.create_booking(equipment_id, current_user.id, user_name, start_dt, end_dt, purpose)
+    professor = professor.strip() or current_user.professor
+    if not professor:
+        return RedirectResponse(url=f"{back}&error=請填寫指導教授", status_code=303)
+    ok = store.create_booking(equipment_id, current_user.id, user_name, start_dt, end_dt, purpose, professor)
     if not ok:
-        return RedirectResponse(url=f"/calendar?equipment_id={equipment_id}&week_offset={week_offset}&error=該時段已被預約", status_code=303)
-    return RedirectResponse(url=f"/calendar?equipment_id={equipment_id}&week_offset={week_offset}&msg=預約成功！", status_code=303)
+        return RedirectResponse(url=f"{back}&error={date_str} {start_time}～{end_time} 與其他預約時間重疊", status_code=303)
+    return RedirectResponse(url=f"{back}&msg=預約成功！", status_code=303)
 
 # 嚴格取消：僅本人與管理員可取消
 @app.post("/cancel-booking")
@@ -359,6 +401,7 @@ def admin_add_user(
     email: str = Form(...),
     password: str = Form(...),
     role: str = Form("USER"),
+    professor: str = Form(""),
     store: SheetsDB = Depends(get_store),
     current_user: User = Depends(login_required)
 ):
@@ -366,7 +409,7 @@ def admin_add_user(
         raise HTTPException(status_code=403, detail="僅最高管理員可建立帳號")
     if role not in ("USER", "ADMIN"):
         role = "USER"
-    if not store.create_user(email, name, hash_password(password), role=role):
+    if not store.create_user(email, name, hash_password(password), role=role, professor=professor):
         return RedirectResponse(url="/admin?msg=此 Email 已存在，未新增", status_code=303)
     return RedirectResponse(url="/admin?msg=使用者新增成功", status_code=303)
 
