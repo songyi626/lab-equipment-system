@@ -292,6 +292,14 @@ class SheetsDB:
                 self._update_row("users", row, {"hashed_password": hashed_password})
             self.invalidate()
 
+    def set_professor(self, user_id: int, professor: str):
+        with self.lock:
+            t = self._fresh()
+            row = next((r for r in t["users"] if _int(r["id"]) == user_id), None)
+            if row:
+                self._update_row("users", row, {"professor": professor.strip()})
+            self.invalidate()
+
     def create_equipment(self, name: str, location: str):
         with self.lock:
             t = self._fresh()

@@ -178,6 +178,21 @@ def change_password(
     store.set_password(current_user.id, hash_password(new_password))
     return RedirectResponse(url=f"{redirect_to}?msg=密碼修改成功！", status_code=303)
 
+# 修改個人資料（指導教授）
+@app.post("/update-profile")
+def update_profile(
+    professor: str = Form(...),
+    redirect_to: str = Form("/calendar"),
+    store: SheetsDB = Depends(get_store),
+    current_user: User = Depends(login_required)
+):
+    if redirect_to not in ("/calendar", "/admin"):
+        redirect_to = "/calendar"
+    if not professor.strip():
+        return RedirectResponse(url=f"{redirect_to}?error=指導教授不可空白", status_code=303)
+    store.set_professor(current_user.id, professor)
+    return RedirectResponse(url=f"{redirect_to}?msg=指導教授已更新！", status_code=303)
+
 @app.get("/logout")
 def logout():
     res = RedirectResponse(url="/login", status_code=303)
