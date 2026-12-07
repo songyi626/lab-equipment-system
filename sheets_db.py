@@ -144,19 +144,48 @@ def open_spreadsheet_from_env():
     """
     import gspread
 
-    sheet_id = os.environ.get("SPREADSHEET_ID")
+    sheet_id = _extract_sheet_id(os.environ.get("SPREADSHEET_ID", ""))
     if not sheet_id:
         raise RuntimeError("尚未設定環境變數 SPREADSHEET_ID")
 
     raw_json = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON")
     key_file = os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE")
     if raw_json:
-        gc = gspread.service_account_from_dict(json.loads(raw_json))
+        try:
+            info = json.loads(raw_json.strip())
+        except json.JSONDecodeError:
+            raise RuntimeError("GOOGLE_SERVICE_ACCOUNT_JSON 不是完整的 JSON，請重新把金鑰檔全選複製貼上")
+        gc = gspread.service_account_from_dict(info)
+        bot_email = info.get("client_email", "?")
     elif key_file:
         gc = gspread.service_account(filename=key_file)
+        bot_email = "(金鑰檔中的 client_email)"
     else:
         raise RuntimeError("尚未設定 GOOGLE_SERVICE_ACCOUNT_JSON 或 GOOGLE_SERVICE_ACCOUNT_FILE")
-    return gc.open_by_key(sheet_id)
+
+    try:
+        sh = gc.open_by_key(sheet_id)
+        sh.fetch_sheet_metadata()
+        return sh
+    except Exception as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        raise RuntimeError(
+            f"無法開啟試算表（HTTP {status}）。目前使用的試算表 ID：{sheet_id!r}。"
+            f"請確認：1) ID 正確、是 Google 試算表（不是上傳的 .xlsx）；"
+            f"2) 試算表已用「編輯者」權限共用給 {bot_email}；"
+            f"3) 服務帳戶所在的 Google Cloud 專案已啟用 Google Sheets API。"
+        ) from None
+
+
+def _extract_sheet_id(value: str) -> str:
+    """接受純 ID 或整串試算表網址，並去掉多餘的空白、引號、/edit 等。"""
+    import re
+    value = (value or "").strip().strip('"').strip("'").strip()
+    m = re.search(r"/d/([a-zA-Z0-9_-]+)", value)
+    if m:
+        return m.group(1)
+    m = re.match(r"[a-zA-Z0-9_-]+", value)
+    return m.group(0) if m else ""
 
 
 class SheetsDB:
